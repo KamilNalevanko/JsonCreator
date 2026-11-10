@@ -158,18 +158,24 @@ export async function POST(req: Request) {
       sent += res.successCount;
       failed += res.failureCount;
       res.responses.forEach((r, idx) => {
+        // Mažeme LEN tokeny, o ktorých Firebase výslovne povie, že appka už
+        // nie je nainštalovaná. „invalid-argument" sem nepatrí — vráti sa aj
+        // vtedy, keď je chybná samotná správa, a zmazali by sa platné telefóny.
         const code = r.error?.code ?? "";
-        if (
-          code.includes("registration-token-not-registered") ||
-          code.includes("invalid-argument")
-        ) {
+        if (code.includes("registration-token-not-registered")) {
           deadTokens.push(chunk[idx]);
         }
       });
     }
 
+    // Poistka: ak by „odinštalovaných" bola zrazu väčšina príjemcov, je to
+    // skôr chyba na našej strane (projekt, kľúč) než hromadné odinštalovanie
+    // → nemaž nič, len zapíš do záznamu.
+    const suspicious =
+      deadTokens.length > 20 && deadTokens.length > tokens.length / 2;
+
     // Upratanie mŕtvych tokenov (odinštalované appky), nech zoznam nerastie.
-    if (deadTokens.length) {
+    if (deadTokens.length && !suspicious) {
       const list = deadTokens.map((x) => `"${x}"`).join(",");
       await fetch(
         `${SUPABASE_URL}/rest/v1/watchdog_subscriptions?token=in.(${encodeURIComponent(list)})`,
@@ -191,6 +197,11 @@ export async function POST(req: Request) {
       recipients: tokens.length,
       sent,
       failed,
+      error: deadTokens.length
+        ? suspicious
+          ? `Podozrivo veľa neplatných zariadení (${deadTokens.length}) — nič sa nezmazalo.`
+          : `Odinštalované appky odstránené zo zoznamu: ${deadTokens.length}`
+        : undefined,
     });
 
     return NextResponse.json({
