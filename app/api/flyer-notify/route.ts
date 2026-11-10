@@ -140,7 +140,7 @@ export async function POST(req: Request) {
         tokens: chunk,
         notification: { title: t.title(name), body: bodyText },
         data: { type: "flyer", shop, country },
-        android: { priority: "high", notification: { channelId: "watchdog_channel" } },
+        android: { priority: "high", notification: { channelId: "watchdog_alerts", sound: "default" } },
         apns: { payload: { aps: { sound: "default", badge: 1 } } },
       });
       sent += res.successCount;
