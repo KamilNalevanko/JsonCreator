@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
+import PushLogPanel from "./PushLogPanel";
 import hierarchyData from "../../assets/hierarchia.json";
 import RecipeForm from "./RecipeForm";
 
@@ -894,6 +895,8 @@ export default function NotifikacieModal({
               </div>
             </div>
           )}
+
+          <PushLogPanel />
         </div>
       </div>
     </div>

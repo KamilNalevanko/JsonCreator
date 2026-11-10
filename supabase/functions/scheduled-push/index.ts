@@ -170,6 +170,26 @@ Deno.serve(async () => {
         })
         .eq("id", row.id);
 
+      // Záznam pre dohľadanie „prišlo/neprišlo" (7 dní; chyba záznamu nič nezhodí).
+      try {
+        await sb.from("push_log").insert({
+          source: "scheduled",
+          target: row.token ? "test zariadenie" : `deals_${country}`,
+          country,
+          type: data.type ?? null,
+          title: String(row.title ?? "").slice(0, 200),
+          body: String(row.message ?? "").slice(0, 500),
+          ok: result.ok,
+          error: result.ok ? null : (result.error ?? "send failed").slice(0, 500),
+        });
+        await sb
+          .from("push_log")
+          .delete()
+          .lt("created_at", new Date(Date.now() - 7 * 86_400_000).toISOString());
+      } catch (_) {
+        /* záznam je len pomôcka */
+      }
+
       if (result.ok) sent++;
     }
 

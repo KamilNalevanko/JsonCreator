@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { cert, getApps, initializeApp, type App } from "firebase-admin/app";
 import { getMessaging } from "firebase-admin/messaging";
+import { logPush } from "../_lib/push-log";
 
 // ---------------------------------------------------------------------------
 // Push notifikácie zákazníkom (broadcast) cez Firebase Cloud Messaging.
@@ -33,6 +34,8 @@ function normalizeCountry(country: string): string {
 }
 
 export async function POST(req: Request) {
+  // Pre záznam aj pri chybe.
+  let logInfo: { target: string; country: string; type?: string; title: string; body: string } | null = null;
   try {
     const body = await req.json().catch(() => ({}));
     const country = (body?.country || "").toString().toLowerCase().trim();
@@ -76,6 +79,13 @@ export async function POST(req: Request) {
     }
 
     const topic = `deals_${normalizeCountry(country)}`;
+    logInfo = {
+      target: deviceToken ? "test zariadenie" : topic,
+      country: normalizeCountry(country),
+      type: data.type,
+      title,
+      body: message,
+    };
     const messaging = getMessaging(getAdminApp());
 
     // Spoločná časť správy; cieľ (token vs topic) sa líši.
@@ -94,14 +104,17 @@ export async function POST(req: Request) {
     if (deviceToken) {
       // TEST: len na jedno zariadenie.
       const id = await messaging.send({ token: deviceToken, ...common });
+      await logPush({ source: "editor", ...logInfo, ok: true, message_id: id });
       return NextResponse.json({ ok: true, target: "device", test: true, id });
     }
 
     // OSTRO: broadcast na topic všetkým používateľom danej krajiny.
     const id = await messaging.send({ topic, ...common });
+    await logPush({ source: "editor", ...logInfo, ok: true, message_id: id });
     return NextResponse.json({ ok: true, target: "topic", topic, id });
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : "Neznáma chyba";
+    if (logInfo) await logPush({ source: "editor", ...logInfo, ok: false, error: msg });
     return NextResponse.json({ ok: false, error: msg }, { status: 500 });
   }
 }

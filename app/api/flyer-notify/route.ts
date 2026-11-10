@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { cert, getApps, initializeApp, type App } from "firebase-admin/app";
 import { getMessaging } from "firebase-admin/messaging";
+import { logPush } from "../_lib/push-log";
 
 // ---------------------------------------------------------------------------
 // Upozornenie na NOVÝ LETÁK — cielené, nie broadcast.
@@ -112,6 +113,17 @@ export async function POST(req: Request) {
 
     const tokens = await tokensForShop(country, shop);
     if (!tokens.length) {
+      await logPush({
+        source: "flyer",
+        target: `tokeny (${shop})`,
+        country,
+        type: "flyer",
+        title: prettyShop(shop),
+        ok: true,
+        recipients: 0,
+        sent: 0,
+        error: "Nikto nemá tento obchod zaškrtnutý.",
+      });
       return NextResponse.json({
         ok: true,
         sent: 0,
@@ -168,6 +180,19 @@ export async function POST(req: Request) {
       ).catch(() => {});
     }
 
+    await logPush({
+      source: "flyer",
+      target: `tokeny (${shop})`,
+      country,
+      type: "flyer",
+      title: t.title(name),
+      body: bodyText,
+      ok: failed === 0 || sent > 0,
+      recipients: tokens.length,
+      sent,
+      failed,
+    });
+
     return NextResponse.json({
       ok: true,
       shop: name,
@@ -177,6 +202,13 @@ export async function POST(req: Request) {
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    await logPush({
+      source: "flyer",
+      target: "tokeny",
+      type: "flyer",
+      ok: false,
+      error: message,
+    });
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }
