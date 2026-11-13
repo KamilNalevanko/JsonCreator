@@ -47,6 +47,9 @@ type FlyerProduct = {
   // Akcia platí len s vernostnou kartou / aplikáciou, resp. s kupónom.
   "Vyžaduje kartu"?: boolean;
   "Vyžaduje kupón"?: boolean;
+  // Strana PDF letáka, na ktorej produkt je — appka podľa nej otvorí leták
+  // rovno na správnej strane (klepnutie na produkt v nákupnom zozname).
+  "Strana letáka"?: number;
 };
 
 type ProductEntry = {
@@ -1398,6 +1401,7 @@ export default function Home() {
         "Obchody": shop ? [shop] : [],
         "Vyžaduje kartu": !!item.requiresCard,
         "Vyžaduje kupón": !!item.requiresCoupon,
+        ...(typeof item.page === "number" && item.page > 0 ? { "Strana letáka": item.page } : {}),
       };
       const existing = productMap.get(key) ?? [];
       productMap.set(key, [...existing, product]);
@@ -1729,6 +1733,7 @@ export default function Home() {
           "Obchody": shop ? [shop] : [],
           "Vyžaduje kartu": !!item.requiresCard,
           "Vyžaduje kupón": !!item.requiresCoupon,
+          ...(typeof item.page === "number" && item.page > 0 ? { "Strana letáka": item.page } : {}),
         };
         const entry: ProductEntry = { id: `ai-${idx}`, product };
         return {
@@ -3576,6 +3581,7 @@ export default function Home() {
                                 "Obchody": [aiSaveShop],
                                 "Vyžaduje kartu": !!item.requiresCard,
                                 "Vyžaduje kupón": !!item.requiresCoupon,
+                                ...(typeof item.page === "number" && item.page > 0 ? { "Strana letáka": item.page } : {}),
                               };
                               const existing = productMap.get(key) ?? [];
                               productMap.set(key, [...existing, product]);
