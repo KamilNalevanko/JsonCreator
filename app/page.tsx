@@ -1197,6 +1197,63 @@ export default function Home() {
     }
   };
 
+  // „Doplniť stranu": AI občas vynechá celú stranu — prečíta sa znova len
+  // zadaná strana (alebo viac, „5,7") a produkty sa PRIDAJÚ k zoznamu.
+  const [aiExtraPages, setAiExtraPages] = useState("");
+  const handleAiExtractPages = async () => {
+    setAiExtractError("");
+    if (!aiPdfFile) {
+      setAiExtractError(t("ai_extract_error_no_file"));
+      return;
+    }
+    const pagesValue = aiExtraPages.trim();
+    if (!pagesValue) {
+      setAiExtractError("Zadaj číslo strany, napr. 5 alebo 5,7.");
+      return;
+    }
+    try {
+      setIsAiExtracting(true);
+      setAiElapsedSec(0);
+      const formData = new FormData();
+      formData.append("file", aiPdfFile);
+      formData.append("country", aiCountry);
+      formData.append("shop", aiShop);
+      formData.append("only_pages", pagesValue);
+      const response = await fetch("/api/ai/parse-flyer", {
+        method: "POST",
+        body: formData,
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setAiExtractError(payload?.error || t("ai_extract_failed"));
+        return;
+      }
+      const items = (Array.isArray(payload?.items) ? payload.items : []).map(
+        normalizeAiExtractItem,
+      );
+      const key = (i: AiExtractItem) =>
+        `${i.name.trim().toLowerCase()}|${i.price_sale}|${i.page ?? ""}`;
+      let added = 0;
+      setAiExtracted((prev) => {
+        const seen = new Set(prev.map(key));
+        const fresh = items.filter((i: AiExtractItem) => !seen.has(key(i)));
+        added = fresh.length;
+        // Zoradené podľa strany, nech sa nové produkty zaradia na svoje miesto.
+        return [...prev, ...fresh].sort(
+          (a, b) => (a.page ?? 9999) - (b.page ?? 9999),
+        );
+      });
+      setAiSaveStatus(null);
+      setAiExtractStatus(
+        `Strana ${pagesValue}: nájdených ${items.length}, pridaných ${added} (zvyšok už v zozname bol)`,
+      );
+    } catch (err) {
+      setAiExtractError(err instanceof Error ? err.message : t("ai_extract_failed"));
+    } finally {
+      setIsAiExtracting(false);
+    }
+  };
+
   const applyAiItem = (item: AiExtractItem) => {
     const nextPriceRegular = item.price_regular || "";
     const nextPriceSale = item.price_sale || "";
@@ -3032,6 +3089,27 @@ export default function Home() {
                 >
                   {isAiExtracting ? t("btn_processing") : t("btn_analyze_pdf")}
                 </button>
+                {aiExtracted.length > 0 && aiPdfFile ? (
+                  <span className="flex items-center gap-1 rounded-full border border-[color:var(--line)] px-2 py-1">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={aiExtraPages}
+                      onChange={(e) => setAiExtraPages(e.target.value)}
+                      placeholder="str. 5"
+                      title="Číslo strany, ktorú AI vynechala (aj viac: 5,7)"
+                      className="w-16 bg-transparent text-xs text-[color:var(--ink)] outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAiExtractPages}
+                      disabled={isAiExtracting || !aiExtraPages.trim()}
+                      className="rounded-full bg-emerald-600 px-3 py-1 text-xs font-semibold text-white transition hover:brightness-110 disabled:opacity-50"
+                    >
+                      ➕ Doplniť stranu
+                    </button>
+                  </span>
+                ) : null}
                 {isAiExtracting ? (
                   <span className="text-xs font-medium tabular-nums text-[color:var(--ink)]">⏱ {Math.floor(aiElapsedSec / 60)}:{String(aiElapsedSec % 60).padStart(2, "0")}</span>
                 ) : aiElapsedSec > 0 ? (

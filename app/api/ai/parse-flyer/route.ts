@@ -542,12 +542,15 @@ export async function POST(req: Request) {
     let formCountry = "";
     let formShop = "";
     let formModel = "";
+    // „Doplniť stranu": len vybrané strany (napr. "5" alebo "5,7"), prázdne = všetky.
+    let onlyPagesRaw = "";
 
     const contentType = req.headers.get("content-type") || "";
     if (contentType.includes("application/json")) {
       const body = await req.json();
       formCountry = (body.country as string) || "";
       formShop = (body.shop as string) || "";
+      onlyPagesRaw = String(body.only_pages ?? "");
       const storagePath = (body.storagePath as string) || "";
       tempStoragePath = storagePath;
       if (!storagePath) {
@@ -584,6 +587,7 @@ export async function POST(req: Request) {
       formCountry = (form.get("country") as string | null) || "";
       formShop = (form.get("shop") as string | null) || "";
       formModel = (form.get("model") as string | null) || "";
+      onlyPagesRaw = (form.get("only_pages") as string | null) || "";
       if (!file || !(file instanceof File)) {
         return Response.json({ error: "Chýba PDF súbor." }, { status: 400 });
       }
@@ -667,7 +671,21 @@ export async function POST(req: Request) {
       fullTextData: string;
     }[] = [];
 
+    const onlyPages = new Set(
+      onlyPagesRaw
+        .split(/[\s,;]+/)
+        .map((s) => Number(s))
+        .filter((n) => Number.isInteger(n) && n >= 1 && n <= pages),
+    );
+    if (onlyPagesRaw.trim() && onlyPages.size === 0) {
+      return Response.json(
+        { error: `Neplatné číslo strany. Leták má ${pages} strán.` },
+        { status: 400 },
+      );
+    }
+
     for (let i = 0; i < pages; i++) {
+      if (onlyPages.size > 0 && !onlyPages.has(i + 1)) continue;
       try {
         const page = doc.loadPage(i);
         let fullTextData = "";
