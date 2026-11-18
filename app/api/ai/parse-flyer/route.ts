@@ -472,8 +472,8 @@ async function createOpenAIChatCompletion(
   }
   const supabaseUrl =
     process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
-  const supabaseAnonKey =
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY;
+  // Funkcia pustí len service_role kľúč (verejný kľúč je v appke).
+  const supabaseAnonKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   const functionName =
     process.env.SUPABASE_OPENAI_FUNCTION || "openai-chat-completion";
 
@@ -484,7 +484,7 @@ async function createOpenAIChatCompletion(
   }
   if (!supabaseAnonKey) {
     throw new Error(
-      "Chýba NEXT_PUBLIC_SUPABASE_ANON_KEY / SUPABASE_ANON_KEY v prostredí.",
+      "Chýba SUPABASE_SERVICE_ROLE_KEY v prostredí.",
     );
   }
 

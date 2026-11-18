@@ -43,9 +43,10 @@ const TRANSLATE_HINT: Record<string, string> = {
 
 async function chat(system: string, user: string): Promise<Record<string, unknown>> {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
-  const anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY;
+  // Funkcia pustí len service_role kľúč (verejný kľúč je v appke).
+  const anon = process.env.SUPABASE_SERVICE_ROLE_KEY;
   const fn = process.env.SUPABASE_OPENAI_FUNCTION || "openai-chat-completion";
-  if (!supabaseUrl || !anon) throw new Error("Chýba Supabase URL / anon kľúč v .env.local.");
+  if (!supabaseUrl || !anon) throw new Error("Chýba Supabase URL / service role kľúč v .env.local.");
   const model = (process.env.OPENAI_RECIPE_MODEL || "gpt-4.1-mini").trim();
   const res = await fetch(`${supabaseUrl.replace(/\/$/, "")}/functions/v1/${fn}`, {
     method: "POST",

@@ -19,6 +19,14 @@ Deno.serve(async (req) => {
     );
   }
 
+  // Len editor (volá so service_role kľúčom). Verejný kľúč je v každej appke —
+  // bez tejto kontroly by si ktokoľvek mohol cez nás platiť OpenAI.
+  const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+  const auth = req.headers.get('authorization') ?? '';
+  if (!serviceKey || auth !== `Bearer ${serviceKey}`) {
+    return Response.json({ error: 'Forbidden' }, { status: 403, headers: corsHeaders });
+  }
+
   const apiKey = Deno.env.get('OPENAI_API_KEY');
   if (!apiKey) {
     return Response.json(
