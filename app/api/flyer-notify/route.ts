@@ -139,7 +139,9 @@ export async function POST(req: Request) {
       return Number.isNaN(d.getTime()) ? "" : `${d.getDate()}. ${d.getMonth() + 1}.`;
     };
     const range = dateFrom && dateTo ? `${day(dateFrom)} – ${day(dateTo)}` : "";
-    const bodyText = range ? `${t.body} Platí ${range}` : t.body;
+    // „Platí" je SK/CZ — poľsky „Ważna" (gazetka je ženského rodu).
+    const validWord = country === "pl" ? "Ważna" : "Platí";
+    const bodyText = range ? `${t.body} ${validWord} ${range}` : t.body;
     const messaging = getMessaging(getAdminApp());
 
     let sent = 0;
