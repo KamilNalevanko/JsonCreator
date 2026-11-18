@@ -1,5 +1,6 @@
 import {
   DeleteObjectsCommand,
+  GetObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
@@ -134,10 +135,18 @@ export async function deleteFlyerObjects(paths: string[]): Promise<number> {
 /** Stiahne textový súbor (index.json). Vracia null, keď neexistuje. */
 export async function readFlyerText(path: string): Promise<string | null> {
   if (usingR2) {
-    if (!R2_PUBLIC_URL) return null;
-    const res = await fetch(`${R2_PUBLIC_URL}/${path}`, { cache: "no-store" });
-    if (!res.ok) return null;
-    return await res.text();
+    // Priamo z R2, nie cez verejnú adresu — tá drží index.json v medzipamäti
+    // až 5 minút a zápis podľa starej kópie by zmazal práve nahratý leták.
+    try {
+      const res = await getR2().send(
+        new GetObjectCommand({ Bucket: R2_BUCKET, Key: path }),
+      );
+      return (await res.Body?.transformToString("utf-8")) ?? null;
+    } catch (e: unknown) {
+      const name = (e as { name?: string })?.name;
+      if (name === "NoSuchKey" || name === "NotFound") return null;
+      throw e;
+    }
   }
   const { data, error } = await getSupabase()
     .storage.from(SUPABASE_BUCKET)

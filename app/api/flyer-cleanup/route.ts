@@ -7,6 +7,7 @@ import {
   readFlyerText,
   usingR2,
 } from "../_lib/flyer-storage";
+import { annotateKeepUntil, isFlyerDone, type FlyerEntry } from "../_lib/flyer-keep";
 
 // ---------------------------------------------------------------------------
 // Priebežné upratovanie úložiska letákov.
@@ -26,24 +27,6 @@ import {
 const MAX_AGE_DAYS = 35;
 const COUNTRIES = ["sk", "cz", "pl"];
 
-type FlyerEntry = {
-  id: string;
-  pages: number;
-  dateFrom: string | null;
-  dateTo: string | null;
-  uploadedAt: string;
-};
-
-/** Leták, ktorému skončila platnosť akcie — appka ho aj tak nezobrazuje.
- *  Dnešok v miestnom čase — `toISOString()` by prepol do UTC. */
-function isExpired(entry: FlyerEntry): boolean {
-  if (!entry.dateTo) return false;
-  const d = new Date();
-  const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
-    d.getDate(),
-  ).padStart(2, "0")}`;
-  return entry.dateTo < today;
-}
 
 /**
  * Má leták zostať? Rozhoduje PLATNOSŤ, nie poradie ani vek nahratia.
@@ -57,7 +40,9 @@ function isExpired(entry: FlyerEntry): boolean {
  * kde nič iné nemáme.
  */
 function shouldKeep(entry: FlyerEntry): boolean {
-  if (entry.dateTo) return !isExpired(entry);
+  // Neplatný leták, na ktorý ešte odkazuje produkt v akcii (keepUntil),
+  // ostáva — inak by zmizol preklik „Zobraziť v letáku".
+  if (entry.dateTo) return !isFlyerDone(entry);
   return ageInDays(entry) <= MAX_AGE_DAYS;
 }
 
@@ -86,6 +71,7 @@ export async function POST(req: Request) {
       shop: string;
       removedFlyers: string[];
       removedFiles: number;
+      skipped?: string;
     }[] = [];
     let totalFiles = 0;
 
@@ -105,6 +91,21 @@ export async function POST(req: Request) {
           continue;
         }
         if (!flyers.length) continue;
+
+        // Ktoré neplatné letáky ešte potrebujú produkty v akcii. Keď sa to
+        // nedá zistiť, tento obchod vynecháme — radšej nič nezmazať.
+        let keepChanged: boolean;
+        try {
+          keepChanged = await annotateKeepUntil(country, shop, flyers);
+        } catch (err) {
+          report.push({
+            shop: `${country}/${shop}`,
+            removedFlyers: [],
+            removedFiles: 0,
+            skipped: err instanceof Error ? err.message : String(err),
+          });
+          continue;
+        }
 
         const sorted = [...flyers].sort((a, b) => ageInDays(a) - ageInDays(b));
         // Platné a budúce sa nechávajú VŠETKY, bez ohľadu na limit — radšej
@@ -138,7 +139,16 @@ export async function POST(req: Request) {
         const finalKeep = keep.filter((f) => !ghostIds.includes(f.id));
 
         const toDelete = [...dropped.map((f) => f.id), ...orphanIds];
-        if (!toDelete.length && !ghostIds.length) continue;
+        if (!toDelete.length && !ghostIds.length) {
+          if (keepChanged && !dryRun) {
+            await putFlyerObject(
+              `${base}/index.json`,
+              JSON.stringify({ flyers: finalKeep, width }, null, 2),
+              "application/json",
+            );
+          }
+          continue;
+        }
 
         let removedFiles = 0;
         for (const id of toDelete) {
@@ -147,7 +157,7 @@ export async function POST(req: Request) {
           if (!dryRun) await deleteFlyerObjects(paths);
         }
 
-        if (!dryRun && (dropped.length || ghostIds.length)) {
+        if (!dryRun && (dropped.length || ghostIds.length || keepChanged)) {
           await putFlyerObject(
             `${base}/index.json`,
             JSON.stringify({ flyers: finalKeep, width }, null, 2),

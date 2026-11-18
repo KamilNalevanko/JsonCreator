@@ -6,6 +6,11 @@ import {
   readFlyerText,
   usingR2,
 } from "../_lib/flyer-storage";
+import {
+  annotateKeepUntil,
+  isFlyerDone,
+  type FlyerEntry,
+} from "../_lib/flyer-keep";
 
 // ---------------------------------------------------------------------------
 // Nahratie letáka na PREZERANIE v appke.
@@ -82,16 +87,20 @@ export async function POST(req: Request) {
 
     // Doterajší index načítame HNEĎ — kvôli kontrole duplicity a preto, aby
     // sme zbytočne nerenderovali 70 strán a až potom zistili problém.
-    type FlyerEntry = {
-      id: string;
-      pages: number;
-      dateFrom: string | null;
-      dateTo: string | null;
-      uploadedAt: string;
-    };
     let existing: FlyerEntry[] = [];
+    let oldText: string | null;
     try {
-      const oldText = await readFlyerText(`${base}/index.json`);
+      oldText = await readFlyerText(`${base}/index.json`);
+    } catch (err) {
+      // Index sa nedá prečítať — NEpokračovať, inak by sme ho prepísali len
+      // novým letákom a ostatné by z appky zmizli.
+      const msg = err instanceof Error ? err.message : String(err);
+      return NextResponse.json(
+        { ok: false, error: `Zoznam letákov sa nedá načítať: ${msg}` },
+        { status: 503 },
+      );
+    }
+    try {
       if (oldText) {
         const parsed = JSON.parse(oldText);
         if (Array.isArray(parsed?.flyers)) {
@@ -194,14 +203,20 @@ export async function POST(req: Request) {
     //   2. vyhadzujú sa len neplatné, od najstaršieho konca platnosti
     //   3. ak je platných a budúcich viac než limit, nechajú sa všetky —
     //      radšej jeden leták navyše, než zmazať taký, čo ľudia práve čítajú
-    const today = (() => {
-      const d = new Date();
-      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
-        d.getDate(),
-      ).padStart(2, "0")}`;
-    })();
+    //   4. neplatný leták, na ktorý ešte odkazuje produkt v akcii (keepUntil),
+    //      sa berie ako platný — inak by zmizol preklik „Zobraziť v letáku"
+    let keepWarning: string | null = null;
+    try {
+      await annotateKeepUntil(country, shop, flyers);
+    } catch (err) {
+      // Bez prehľadu o produktoch radšej nič neplatné nemažeme.
+      keepWarning = err instanceof Error ? err.message : String(err);
+      for (const f of flyers) {
+        if (!f.keepUntil && f.dateTo) f.keepUntil = "9999-12-31";
+      }
+    }
     // Leták bez dátumu nevieme posúdiť — radšej ho berieme ako platný.
-    const isExpired = (f: FlyerEntry) => !!f.dateTo && f.dateTo < today;
+    const isExpired = (f: FlyerEntry) => isFlyerDone(f);
 
     const alive = flyers.filter((f) => !isExpired(f));
     const expired = flyers
@@ -219,7 +234,13 @@ export async function POST(req: Request) {
     const keep = flyers.filter((f) => keepIds.has(f.id));
 
     // Index — appka číta tento drobný súbor a podľa neho vie, čo zobraziť.
-    const index = { flyers: keep, width: TARGET_WIDTH };
+    const index = {
+      // Dočasná poistka (9999) sa do indexu neukladá.
+      flyers: keep.map((f) =>
+        f.keepUntil === "9999-12-31" ? { ...f, keepUntil: undefined } : f,
+      ),
+      width: TARGET_WIDTH,
+    };
     try {
       await putFlyerObject(
         `${base}/index.json`,
@@ -248,6 +269,7 @@ export async function POST(req: Request) {
       pages: pageCount,
       uploaded: uploaded.length,
       removedOldPages: removed,
+      ...(keepWarning ? { warning: `Staré letáky neupratané: ${keepWarning}` } : {}),
       storage: usingR2 ? "r2" : "supabase",
     });
   } catch (e: unknown) {

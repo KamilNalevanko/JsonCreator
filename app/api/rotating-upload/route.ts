@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { refreshKeepUntil } from "../_lib/flyer-keep";
 
 type IndexState = {
   next: number;
@@ -377,9 +378,14 @@ export async function POST(req: Request) {
         );
       }
 
+      // Letáky tohto obchodu: zapíš, dokedy ich potrebujú produkty v akcii
+      // (preklik „Zobraziť v letáku"). Chyba nahratie nezhodí.
+      const flyerKeepWarning = await refreshKeepUntil(country, fileBase);
+
       return NextResponse.json({
         ok: true,
         path: targetPath,
+        ...(flyerKeepWarning ? { warning: flyerKeepWarning } : {}),
         // Transparentnosť: čo cleanup reálne zmazal (expirované/poškodené sloty
         // + najstaršie pri pretečení) — nech mazanie nie je nikdy "potiché".
         cleaned: dead,
