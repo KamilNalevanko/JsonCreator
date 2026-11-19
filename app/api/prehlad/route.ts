@@ -292,6 +292,78 @@ async function loadAppodeal(from: string, to: string, warnings: string[]) {
   }
 }
 
+/** Výnos z LevelPlay (Unity Ads, Meta, InMobi, ironSource… v jednom).
+ *  Potrebuje LEVELPLAY_SECRET_KEY a LEVELPLAY_REFRESH_TOKEN (LevelPlay →
+ *  My Account → API). Bez nich len varovanie. */
+type LevelPlayResult = {
+  byDate: Map<string, { impressions: number; revenue: number }>;
+  networks: { name: string; revenue: number; impressions: number }[];
+};
+
+async function loadLevelPlay(
+  from: string,
+  to: string,
+  warnings: string[],
+): Promise<LevelPlayResult> {
+  const out: LevelPlayResult = { byDate: new Map(), networks: [] };
+  const secret = process.env.LEVELPLAY_SECRET_KEY;
+  const refresh = process.env.LEVELPLAY_REFRESH_TOKEN;
+  if (!secret || !refresh) {
+    warnings.push(
+      "LevelPlay (Unity, Meta, InMobi): chýba LEVELPLAY_SECRET_KEY / LEVELPLAY_REFRESH_TOKEN v .env.local.",
+    );
+    return out;
+  }
+  try {
+    const authRes = await fetch("https://platform.ironsrc.com/partners/publisher/auth", {
+      headers: { secretkey: secret, refreshToken: refresh },
+      cache: "no-store",
+    });
+    const tokenText = (await authRes.text()).trim().replace(/^"|"$/g, "");
+    if (!authRes.ok || !tokenText) {
+      warnings.push(`LevelPlay: prihlásenie zlyhalo (HTTP ${authRes.status}).`);
+      return out;
+    }
+    const get = async (breakdowns: string) => {
+      const params = new URLSearchParams({
+        startDate: from,
+        endDate: to,
+        metrics: "revenue,impressions",
+        breakdowns,
+      });
+      const r = await fetch(`https://platform.ironsrc.com/levelPlay/reporting/v1?${params}`, {
+        headers: { Authorization: `Bearer ${tokenText}` },
+        cache: "no-store",
+      });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const j = await r.json();
+      return (Array.isArray(j?.data) ? j.data : []) as Record<string, unknown>[];
+    };
+    const [byDay, byNet] = await Promise.all([get("date"), get("adNetwork")]);
+    for (const row of byDay) {
+      const date = String(row.date ?? "").slice(0, 10);
+      if (!date) continue;
+      const prev = out.byDate.get(date) ?? { impressions: 0, revenue: 0 };
+      out.byDate.set(date, {
+        impressions: prev.impressions + (Number(row.impressions) || 0),
+        revenue: prev.revenue + (Number(row.revenue) || 0),
+      });
+    }
+    out.networks = byNet
+      .map((row) => ({
+        name: String(row.networkName ?? row.adNetwork ?? "?"),
+        revenue: Number(row.revenue) || 0,
+        impressions: Number(row.impressions) || 0,
+      }))
+      .filter((n) => n.revenue > 0 || n.impressions > 0)
+      .sort((a, b) => b.revenue - a.revenue);
+    return out;
+  } catch (e) {
+    warnings.push(`LevelPlay: ${e instanceof Error ? e.message : "chyba"}`);
+    return out;
+  }
+}
+
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   // Dátum bez času a v miestnom čase. `toISOString()` prepína do UTC a pri
@@ -343,10 +415,11 @@ export async function GET(req: Request) {
     Math.round((to.getTime() - from.getTime()) / (24 * 3600 * 1000)) + 1;
 
   const warnings: string[] = [];
-  const [ga4, period, ads] = await Promise.all([
+  const [ga4, period, ads, lp] = await Promise.all([
     loadGa4(iso(from), iso(to), warnings),
     loadGa4Period(iso(from), iso(to), warnings),
     loadAppodeal(iso(from), iso(to), warnings),
+    loadLevelPlay(iso(from), iso(to), warnings),
   ]);
 
   // „Etc/GMT-2" je pevný posun UTC+2 — nepreskakuje na zimný čas. Od konca
@@ -367,7 +440,16 @@ export async function GET(req: Request) {
     d.setDate(d.getDate() + i);
     const date = iso(d);
     const g = ga4.get(date) ?? { activeUsers: 0, newUsers: 0, engagementSeconds: 0 };
-    const a = ads.get(date) ?? { impressions: 0, revenue: 0, ecpm: 0, ctr: 0 };
+    const ap = ads.get(date) ?? { impressions: 0, revenue: 0, ecpm: 0, ctr: 0 };
+    const l = lp.byDate.get(date) ?? { impressions: 0, revenue: 0 };
+    // Spolu = Appodeal + LevelPlay. eCPM/CTR ostávajú z Appodealu.
+    const a = {
+      ...ap,
+      impressions: ap.impressions + l.impressions,
+      revenue: ap.revenue + l.revenue,
+      appodealRevenue: ap.revenue,
+      levelplayRevenue: l.revenue,
+    };
     dayList.push({
       date,
       activeUsers: g.activeUsers,
@@ -412,6 +494,15 @@ export async function GET(req: Request) {
       impressions: sum((d) => d.impressions),
       revenue: sum((d) => d.revenue),
       platforms: period?.platforms ?? [],
+      // Výnos podľa zdroja: Appodeal + siete v LevelPlay (Unity, Meta, InMobi…).
+      sources: [
+        {
+          name: "Appodeal",
+          revenue: [...ads.values()].reduce((s, x) => s + x.revenue, 0),
+          impressions: [...ads.values()].reduce((s, x) => s + x.impressions, 0),
+        },
+        ...lp.networks.map((n) => ({ ...n, name: `LevelPlay · ${n.name}` })),
+      ],
     },
     warnings,
   });

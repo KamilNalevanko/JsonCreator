@@ -41,6 +41,7 @@ type Payload = {
     impressions: number;
     revenue: number;
     platforms: { platform: string; users: number; newUsers: number }[];
+    sources?: { name: string; revenue: number; impressions: number }[];
   };
   warnings: string[];
 };
@@ -344,7 +345,7 @@ export default function PrehladPage() {
               <Stat
                 label="Impresie reklám"
                 value={data ? fmt(data.totals.impressions) : "—"}
-                note="reklamy sú momentálne vypnuté"
+                note="Appodeal + LevelPlay (Unity, Meta, InMobi)"
               />
               <Stat
                 label="Príjem z reklám"
@@ -352,6 +353,31 @@ export default function PrehladPage() {
                 note="za zvolené obdobie"
               />
             </div>
+
+            {(data?.totals.sources ?? []).length > 0 && (
+              <Card title="Výnos podľa zdroja">
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {data!.totals.sources!.map((s) => (
+                    <div
+                      key={s.name}
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        fontSize: 14,
+                      }}
+                    >
+                      <span style={{ fontWeight: 600 }}>{s.name}</span>
+                      <span style={{ color: MUTED }}>
+                        <span style={{ color: INK, fontWeight: 600 }}>
+                          ${fmt(s.revenue, 2)}
+                        </span>{" "}
+                        · {fmt(s.impressions)} impresií
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </Card>
+            )}
 
             {(data?.totals.platforms ?? []).length > 0 && (
               <Card title="Podľa platformy">
