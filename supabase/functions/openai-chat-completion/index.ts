@@ -21,9 +21,19 @@ Deno.serve(async (req) => {
 
   // Len editor (volá so service_role kľúčom). Verejný kľúč je v každej appke —
   // bez tejto kontroly by si ktokoľvek mohol cez nás platiť OpenAI.
-  const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+  // Podpis JWT overí už brána Supabase (verify_jwt) — tu sa len pozrie rola.
+  // Presné porovnanie s env SUPABASE_SERVICE_ROLE_KEY nefungovalo (runtime
+  // podáva iný tvar kľúča než legacy JWT v editore → editor dostal 403).
   const auth = req.headers.get('authorization') ?? '';
-  if (!serviceKey || auth !== `Bearer ${serviceKey}`) {
+  let role = '';
+  try {
+    const payload = auth.replace(/^Bearer\s+/i, '').split('.')[1] ?? '';
+    const json = atob(payload.replace(/-/g, '+').replace(/_/g, '/'));
+    role = JSON.parse(json).role ?? '';
+  } catch {
+    role = '';
+  }
+  if (role !== 'service_role') {
     return Response.json({ error: 'Forbidden' }, { status: 403, headers: corsHeaders });
   }
 
