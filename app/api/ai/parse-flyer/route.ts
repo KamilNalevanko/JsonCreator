@@ -421,6 +421,28 @@ function normalizeExtractedAmountUnitNote(
   return { amount, unit, note: cleanSupplementalNote(note) };
 }
 
+// Priebežný rad: vždy najviac `limit` úloh naraz, ďalšia začne hneď, ako
+// ktorákoľvek skončí. Predtým sa čakalo na NAJPOMALŠIU zo skupiny po 4 →
+// rovnaké požiadavky aj cena, ale zbytočné čakanie. Poradie výsledkov ostáva.
+async function runPool<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i], i);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker),
+  );
+  return out;
+}
+
 // GPT-5 / o-series reasoning models only accept the default temperature (1) and
 // reject the max_tokens param the Supabase proxy forwards — omit both for them.
 // Classic models (gpt-4.1-mini, gpt-4o-mini…) keep temperature 0 + a token cap.
@@ -1132,6 +1154,19 @@ Use ONLY the key before ":". Dates may be null. "page" must match the page marke
           return await fn();
         } catch (err: unknown) {
           const status = (err as { status?: number })?.status;
+          // Výpadok proxy/OpenAI (5xx, timeout funkcie, prerušené spojenie)
+          // — predtým sa dávka hneď vzdala a jej strany sa stratili. Dva
+          // ďalšie pokusy s krátkou pauzou; platí sa len za úspešné volanie.
+          const transient =
+            status === undefined || status >= 500 || status === 408;
+          if (transient && attempt < Math.min(2, maxRetries)) {
+            const waitMs = 2000 * (attempt + 1);
+            console.log(
+              `Dočasná chyba (${status ?? "sieť"}), skúšam znova o ${waitMs / 1000}s (pokus ${attempt + 1}/2)...`,
+            );
+            await new Promise((r) => setTimeout(r, waitMs));
+            continue;
+          }
           if (status === 429 && attempt < maxRetries) {
             // Parse "try again in X.XXXs" from error message
             const msg = (err as { message?: string })?.message ?? "";
@@ -1187,17 +1222,18 @@ Use ONLY the key before ":". Dates may be null. "page" must match the page marke
     // to skráti čakanie o ~25 % a stále sa zmestíme do TPM limitu.
     // Dá sa preladiť cez VISION_MAX_CONCURRENT (napr. 3 pri rate-limit chybách).
     const MAX_CONCURRENT = Number(
-      process.env.VISION_MAX_CONCURRENT || (isAccurateMode ? 2 : 4),
+      process.env.VISION_MAX_CONCURRENT || (isAccurateMode ? 2 : 6),
     );
     const batchResults: (ParsedResponse | null)[] = new Array(
       batches.length,
     ).fill(null);
 
-    for (let start = 0; start < batches.length; start += MAX_CONCURRENT) {
-      const chunk = batches.slice(start, start + MAX_CONCURRENT);
-      const chunkResults = await Promise.all(
-        chunk.map(async (batch, chunkIdx) => {
-          const batchIdx = start + chunkIdx;
+    let doneBatches = 0;
+    {
+      const poolResults = await runPool(
+        batches,
+        MAX_CONCURRENT,
+        async (batch, batchIdx): Promise<ParsedResponse | null> => {
           const isFirst = batchIdx === 0;
 
           try {
@@ -1304,17 +1340,15 @@ Use ONLY the key before ":". Dates may be null. "page" must match the page marke
               `Dávka ${batchIdx + 1}/${batches.length} zlyhala: ${(err as Error).message}`,
             );
             return null;
+          } finally {
+            doneBatches++;
+            console.log(`Spracované dávky ${doneBatches} / ${batches.length}`);
           }
-        }),
+        },
       );
-
-      chunkResults.forEach((result, chunkIdx) => {
-        batchResults[start + chunkIdx] = result;
+      poolResults.forEach((result, i) => {
+        batchResults[i] = result;
       });
-
-      console.log(
-        `Spracované dávky ${start + 1}-${Math.min(start + MAX_CONCURRENT, batches.length)} / ${batches.length}`,
-      );
     }
 
     const meta = { date_from: "", date_to: "" };
@@ -1457,9 +1491,9 @@ Use ONLY the key before ":". Dates may be null. "page" must match the page marke
       }
     }
 
-    // Pri hrubých letákoch (Biedronka ~90 strán) 16 nestačilo. Strany zo
+    // Limit 16 (24 meraním nepridalo produkty, len cenu). Strany zo
     // zlyhaných dávok idú vždy (nepočítajú sa do limitu).
-    const COVERAGE_MAX_RETRIES = Number(process.env.COVERAGE_MAX_RETRIES || 24);
+    const COVERAGE_MAX_RETRIES = Number(process.env.COVERAGE_MAX_RETRIES || 16);
     const coverageWarnings: string[] = [];
     {
       const extractedPerPage = new Map<number, number>();
@@ -1614,11 +1648,11 @@ CRITICAL: never invent products and never output a variant that is not printed (
 
       // Paralelný beh v dávkach po MAX_CONCURRENT.
       const coverageTargets = lowPages.slice(0, retryLimit);
-      const coverageResults: CoverageResult[] = [];
-      for (let i = 0; i < coverageTargets.length; i += MAX_CONCURRENT) {
-        const chunk = coverageTargets.slice(i, i + MAX_CONCURRENT);
-        coverageResults.push(...(await Promise.all(chunk.map(runCoveragePage))));
-      }
+      const coverageResults: CoverageResult[] = await runPool(
+        coverageTargets,
+        MAX_CONCURRENT,
+        (low) => runCoveragePage(low),
+      );
 
       // Zlúčenie výsledkov — sekvenčne, aby bolo deterministické.
       for (const res of coverageResults) {
