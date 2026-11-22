@@ -1320,6 +1320,20 @@ Use ONLY the key before ":". Dates may be null. "page" must match the page marke
     const meta = { date_from: "", date_to: "" };
     let allProducts: Product[] = [];
 
+    // Strany z dávok, ktoré úplne zlyhali (chyba API / neplatný JSON). Bez
+    // tohto sa celé 4 strany potichu stratili (reálny prípad: Biedronka
+    // 23.–28. 11., chýbali celé strany s ovocím a zeleninou) — coverage ich
+    // nechytil, lebo fotkové strany majú v texte málo cien (expected < 4).
+    const failedBatchPages = new Set<number>();
+    batchResults.forEach((parsed, i) => {
+      if (!parsed) for (const pg of batches[i]) failedBatchPages.add(pg.pageNum);
+    });
+    if (failedBatchPages.size) {
+      console.warn(
+        `[coverage] Zlyhané dávky — strany ${[...failedBatchPages].sort((a, b) => a - b).join(", ")} sa skúsia znova po jednej`,
+      );
+    }
+
     for (const parsed of batchResults) {
       if (!parsed) continue;
       if (!meta.date_from && parsed.meta?.date_from)
@@ -1443,7 +1457,9 @@ Use ONLY the key before ":". Dates may be null. "page" must match the page marke
       }
     }
 
-    const COVERAGE_MAX_RETRIES = Number(process.env.COVERAGE_MAX_RETRIES || 16);
+    // Pri hrubých letákoch (Biedronka ~90 strán) 16 nestačilo. Strany zo
+    // zlyhaných dávok idú vždy (nepočítajú sa do limitu).
+    const COVERAGE_MAX_RETRIES = Number(process.env.COVERAGE_MAX_RETRIES || 24);
     const coverageWarnings: string[] = [];
     {
       const extractedPerPage = new Map<number, number>();
@@ -1464,10 +1480,22 @@ Use ONLY the key before ":". Dates may be null. "page" must match the page marke
         // Prah 0.6 (predtým 0.5): strana 6 so 4 z ~8 ponúk prešla tesne bez
         // re-analýzy a Kivi + Avokádo sa stratili. Presnejší expected (plný
         // text bez jednotkových cien) drží počet falošných poplachov nízko.
-        if (expected >= 4 && got < expected * 0.6) {
+        if (failedBatchPages.has(pg.pageNum)) {
+          // Prvý beh stranu vôbec nevidel → vždy znova, bez ohľadu na odhad.
+          lowPages.push({ pageNum: pg.pageNum, expected: Math.max(expected, 1), got });
+        } else if (expected >= 4 && got < expected * 0.6) {
           lowPages.push({ pageNum: pg.pageNum, expected, got });
         }
       }
+      // Najprv strany zo zlyhaných dávok, potom podľa toho, koľko chýba —
+      // aby sa limit neminul na strany s malým rozdielom.
+      lowPages.sort((a, b) => {
+        const fa = failedBatchPages.has(a.pageNum) ? 1 : 0;
+        const fb = failedBatchPages.has(b.pageNum) ? 1 : 0;
+        if (fa !== fb) return fb - fa;
+        return b.expected - b.got - (a.expected - a.got);
+      });
+      const retryLimit = COVERAGE_MAX_RETRIES + failedBatchPages.size;
 
       const parseLooseJson = (txt: string): ParsedResponse | null => {
         try {
@@ -1585,7 +1613,7 @@ CRITICAL: never invent products and never output a variant that is not printed (
       };
 
       // Paralelný beh v dávkach po MAX_CONCURRENT.
-      const coverageTargets = lowPages.slice(0, COVERAGE_MAX_RETRIES);
+      const coverageTargets = lowPages.slice(0, retryLimit);
       const coverageResults: CoverageResult[] = [];
       for (let i = 0; i < coverageTargets.length; i += MAX_CONCURRENT) {
         const chunk = coverageTargets.slice(i, i + MAX_CONCURRENT);
@@ -1647,7 +1675,7 @@ CRITICAL: never invent products and never output a variant that is not printed (
           );
         }
       }
-      for (const low of lowPages.slice(COVERAGE_MAX_RETRIES)) {
+      for (const low of lowPages.slice(retryLimit)) {
         coverageWarnings.push(
           `Strana ${low.pageNum}: extrahovaných ${low.got} z ~${low.expected} ponúk — skontroluj ručne.`,
         );
