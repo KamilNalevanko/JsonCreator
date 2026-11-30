@@ -78,7 +78,12 @@ export async function POST(req: Request) {
       }
     }
 
-    const topic = `deals_${normalizeCountry(country)}`;
+    // Staršia appka je na `deals_X`; nová podľa prepínačov v Nastaveniach na
+    // `news_X` / `recipes_X` (alebo `deals_X`, keď má zapnuté oboje).
+    // Každé zariadenie je len v jednom z nich → nič nepríde dvakrát.
+    const cc = normalizeCountry(country);
+    const isRecipe = data.type === "recipe" || data.type === "catalog_recipe";
+    const topic = `'deals_${cc}' in topics || '${isRecipe ? "recipes" : "news"}_${cc}' in topics`;
     logInfo = {
       target: deviceToken ? "test zariadenie" : topic,
       country: normalizeCountry(country),
@@ -109,7 +114,7 @@ export async function POST(req: Request) {
     }
 
     // OSTRO: broadcast na topic všetkým používateľom danej krajiny.
-    const id = await messaging.send({ topic, ...common });
+    const id = await messaging.send({ condition: topic, ...common });
     await logPush({ source: "editor", ...logInfo, ok: true, message_id: id });
     return NextResponse.json({ ok: true, target: "topic", topic, id });
   } catch (e: unknown) {

@@ -83,9 +83,16 @@ async function getAccessToken(): Promise<string> {
   return cachedToken.token;
 }
 
+// Recepty → kanál receptov, všetko ostatné → kanál oznamov (+ starý deals_X).
+function audienceCondition(country: string, type?: string): string {
+  const isRecipe = type === "recipe" || type === "catalog_recipe";
+  const own = isRecipe ? `recipes_${country}` : `news_${country}`;
+  return `'deals_${country}' in topics || '${own}' in topics`;
+}
+
 // Pošle jednu správu na topic ALEBO token. Vráti {ok, error?}.
 async function sendFcm(
-  target: { topic?: string; token?: string },
+  target: { topic?: string; token?: string; condition?: string },
   title: string,
   body: string,
   data: Record<string, string>,
@@ -101,6 +108,7 @@ async function sendFcm(
     apns: { payload: { aps: { sound: "default", badge: 1 } } },
   };
   if (target.token) message.token = target.token;
+  else if (target.condition) message.condition = target.condition;
   else message.topic = target.topic;
 
   const res = await fetch(
@@ -150,9 +158,13 @@ Deno.serve(async () => {
         }
       }
 
+      // Staršia appka je na `deals_X`; nová podľa prepínačov na `news_X` /
+      // `recipes_X` (alebo `deals_X`, keď má zapnuté oboje). Každé zariadenie
+      // je len v jednom z nich → nič nepríde dvakrát.
+      const condition = audienceCondition(country, data.type);
       const target = row.token
         ? { token: String(row.token) }
-        : { topic: `deals_${country}` };
+        : { condition };
 
       const result = await sendFcm(
         target,
@@ -174,7 +186,7 @@ Deno.serve(async () => {
       try {
         await sb.from("push_log").insert({
           source: "scheduled",
-          target: row.token ? "test zariadenie" : `deals_${country}`,
+          target: row.token ? "test zariadenie" : condition,
           country,
           type: data.type ?? null,
           title: String(row.title ?? "").slice(0, 200),
