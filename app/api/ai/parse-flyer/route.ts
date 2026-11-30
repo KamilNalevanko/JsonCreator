@@ -1354,15 +1354,21 @@ Use ONLY the key before ":". Dates may be null. "page" must match the page marke
     const meta = { date_from: "", date_to: "" };
     let allProducts: Product[] = [];
 
-    // Model občas pri neznačkovom ovocí/zelenine dá názov do "note" a "name"
-    // nechá prázdny (Biedronka 30.11.: čučoriedky, mrkva, kaleráb… všetky
-    // 3 strany prázdne) — a dedupe ich potom zahodil ako „bez názvu".
-    // Zadarmo zachránime: prázdny názov ← poznámka.
+    // Model občas pri neznačkovom ovocí/zelenine (hlavne PDF bez textovej
+    // vrstvy — len obrázky) nechá "name" prázdny a názov dá do "note"
+    // (Biedronka 30.11.: čučoriedky, mrkva, kaleráb… celé strany prázdne).
+    // 1. Taká strana ide na re-analýzu (AI ju prečíta znova samostatne).
+    // 2. Len ak ani to nepomôže, vezme sa názov z poznámky — a nie, keď je
+    //    v poznámke komentár modelu („No text layer, no brand visible").
+    const looksLikeName = (note: string) =>
+      note.length >= 3 &&
+      note.length <= 70 &&
+      !/text layer|brand|visible|readable|unknown|n\/a|not |no /i.test(note);
     const rescueNames = (list: Product[]) => {
       const rescued: string[] = [];
       for (const p of list) {
         const note = String(p.note || "").trim();
-        if (!String(p.name || "").trim() && note) {
+        if (!String(p.name || "").trim() && looksLikeName(note)) {
           p.name = note.charAt(0).toUpperCase() + note.slice(1);
           p.note = "";
           rescued.push(p.name);
@@ -1373,6 +1379,8 @@ Use ONLY the key before ":". Dates may be null. "page" must match the page marke
       }
       return list;
     };
+    // Bezmenné záznamy z prvého behu podľa strany (záloha, ak re-analýza zlyhá).
+    const namelessByPage = new Map<number, Product[]>();
 
     // Strany z dávok, ktoré úplne zlyhali (chyba API / neplatný JSON). Bez
     // tohto sa celé 4 strany potichu stratili (reálny prípad: Biedronka
@@ -1394,8 +1402,16 @@ Use ONLY the key before ":". Dates may be null. "page" must match the page marke
         meta.date_from = parsed.meta.date_from;
       if (!meta.date_to && parsed.meta?.date_to)
         meta.date_to = parsed.meta.date_to;
-      if (Array.isArray(parsed.products))
-        allProducts.push(...rescueNames(parsed.products));
+      if (!Array.isArray(parsed.products)) continue;
+      for (const p of parsed.products) {
+        if (!String(p.name || "").trim() && p.page != null) {
+          const arr = namelessByPage.get(p.page) || [];
+          arr.push(p);
+          namelessByPage.set(p.page, arr);
+        } else {
+          allProducts.push(p);
+        }
+      }
     }
 
     // ─── Coverage check + automatic re-run of under-extracted pages ───
@@ -1535,22 +1551,30 @@ Use ONLY the key before ":". Dates may be null. "page" must match the page marke
         // Prah 0.6 (predtým 0.5): strana 6 so 4 z ~8 ponúk prešla tesne bez
         // re-analýzy a Kivi + Avokádo sa stratili. Presnejší expected (plný
         // text bez jednotkových cien) drží počet falošných poplachov nízko.
+        const nameless = namelessByPage.get(pg.pageNum)?.length || 0;
         if (failedBatchPages.has(pg.pageNum)) {
           // Prvý beh stranu vôbec nevidel → vždy znova, bez ohľadu na odhad.
           lowPages.push({ pageNum: pg.pageNum, expected: Math.max(expected, 1), got });
+        } else if (nameless > 0) {
+          // AI vrátila produkty bez názvu → stranu prečíta znova samostatne.
+          lowPages.push({ pageNum: pg.pageNum, expected: Math.max(expected, got + nameless), got });
         } else if (expected >= 4 && got < expected * 0.6) {
           lowPages.push({ pageNum: pg.pageNum, expected, got });
         }
       }
       // Najprv strany zo zlyhaných dávok, potom podľa toho, koľko chýba —
       // aby sa limit neminul na strany s malým rozdielom.
+      const mustRetry = (n: number) =>
+        failedBatchPages.has(n) || namelessByPage.has(n);
       lowPages.sort((a, b) => {
-        const fa = failedBatchPages.has(a.pageNum) ? 1 : 0;
-        const fb = failedBatchPages.has(b.pageNum) ? 1 : 0;
+        const fa = mustRetry(a.pageNum) ? 1 : 0;
+        const fb = mustRetry(b.pageNum) ? 1 : 0;
         if (fa !== fb) return fb - fa;
         return b.expected - b.got - (a.expected - a.got);
       });
-      const retryLimit = COVERAGE_MAX_RETRIES + failedBatchPages.size;
+      const retryLimit =
+        COVERAGE_MAX_RETRIES +
+        lowPages.filter((l) => mustRetry(l.pageNum)).length;
 
       const parseLooseJson = (txt: string): ParsedResponse | null => {
         try {
@@ -1676,6 +1700,7 @@ CRITICAL: never invent products and never output a variant that is not printed (
       );
 
       // Zlúčenie výsledkov — sekvenčne, aby bolo deterministické.
+      const rerunAdded = new Set<number>();
       for (const res of coverageResults) {
         if (res.skipped) continue;
         const low = res.low;
@@ -1703,8 +1728,11 @@ CRITICAL: never invent products and never output a variant that is not printed (
           const exactKeys = new Set(
             allProducts.filter((p) => p.page === low.pageNum).map(exactKey),
           );
-          const fresh = rerunProducts.filter((rp) => !exactKeys.has(exactKey(rp)));
+          const fresh = rerunProducts.filter(
+            (rp) => String(rp.name || "").trim() && !exactKeys.has(exactKey(rp)),
+          );
           for (const p of fresh) p.page = low.pageNum;
+          if (fresh.length) rerunAdded.add(low.pageNum);
           allProducts.push(...fresh);
           console.log(
             `[coverage] Page ${low.pageNum}: re-run found ${rerunProducts.length} products, ${fresh.length} new (merged)`,
@@ -1730,6 +1758,13 @@ CRITICAL: never invent products and never output a variant that is not printed (
             `Strana ${low.pageNum}: extrahovaných ${low.got} z ~${low.expected} ponúk — skontroluj ručne.`,
           );
         }
+      }
+      // Záloha: strana s bezmennými produktmi, kde re-analýza nič nepridala
+      // (zlyhala / zase bez názvov) → názvy z poznámky.
+      for (const [pageNum, list] of namelessByPage) {
+        if (rerunAdded.has(pageNum)) continue;
+        const rescued = rescueNames(list).filter((p) => String(p.name || "").trim());
+        allProducts.push(...rescued);
       }
       for (const low of lowPages.slice(retryLimit)) {
         coverageWarnings.push(
