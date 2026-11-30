@@ -1245,13 +1245,50 @@ export default function Home() {
       });
       setAiSaveStatus(null);
       setAiExtractStatus(
-        `Strana ${pagesValue}: nájdených ${items.length}, pridaných ${added} (zvyšok už v zozname bol)`,
+        items.length === 0
+          ? `Strana ${pagesValue}: AI nenašla žiadny produkt — pridaj ich ručne (✍️ Pridať ručne)`
+          : `Strana ${pagesValue}: nájdených ${items.length}, pridaných ${added} (zvyšok už v zozname bol)`,
       );
     } catch (err) {
       setAiExtractError(err instanceof Error ? err.message : t("ai_extract_failed"));
     } finally {
       setIsAiExtracting(false);
     }
+  };
+
+  // „Pridať ručne": keď AI stranu neprečíta ani cez „Doplniť stranu",
+  // vytvorí sa pre ňu prázdny riadok (pod ním funguje „+ Pridať produkt").
+  // Žiadne volanie AI → nič to nestojí.
+  const handleManualPages = () => {
+    setAiExtractError("");
+    const pages = [
+      ...new Set(
+        aiExtraPages
+          .split(/[\s,;]+/)
+          .map((v) => Number(v))
+          .filter((n) => Number.isInteger(n) && n > 0),
+      ),
+    ];
+    if (!pages.length) {
+      setAiExtractError("Zadaj číslo strany, napr. 5 alebo 5,7.");
+      return;
+    }
+    setAiExtracted((prev) => {
+      const ref = prev.find((i) => i.date_from || i.date_to);
+      const rows: AiExtractItem[] = pages.map((page) => ({
+        name: "",
+        page,
+        date_from: ref?.date_from || "",
+        date_to: ref?.date_to || "",
+      }));
+      return [...prev, ...rows].sort(
+        (a, b) => (a.page ?? 9999) - (b.page ?? 9999),
+      );
+    });
+    setAiSaveStatus(null);
+    setAiExtractStatus(
+      `Strana ${pages.join(", ")}: pridaný prázdny riadok — vyplň produkt, ďalšie cez „+ Pridať produkt"`,
+    );
   };
 
   const applyAiItem = (item: AiExtractItem) => {
@@ -3107,6 +3144,15 @@ export default function Home() {
                       className="rounded-full bg-emerald-600 px-3 py-1 text-xs font-semibold text-white transition hover:brightness-110 disabled:opacity-50"
                     >
                       ➕ Doplniť stranu
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleManualPages}
+                      disabled={isAiExtracting || !aiExtraPages.trim()}
+                      title="Bez AI: pridá prázdny riadok pre zadanú stranu, produkty vyplníš ručne"
+                      className="rounded-full border border-emerald-600 px-3 py-1 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-50 disabled:opacity-50"
+                    >
+                      ✍️ Pridať ručne
                     </button>
                   </span>
                 ) : null}
