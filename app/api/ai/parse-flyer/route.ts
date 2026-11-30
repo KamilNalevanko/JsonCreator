@@ -1354,6 +1354,26 @@ Use ONLY the key before ":". Dates may be null. "page" must match the page marke
     const meta = { date_from: "", date_to: "" };
     let allProducts: Product[] = [];
 
+    // Model občas pri neznačkovom ovocí/zelenine dá názov do "note" a "name"
+    // nechá prázdny (Biedronka 30.11.: čučoriedky, mrkva, kaleráb… všetky
+    // 3 strany prázdne) — a dedupe ich potom zahodil ako „bez názvu".
+    // Zadarmo zachránime: prázdny názov ← poznámka.
+    const rescueNames = (list: Product[]) => {
+      const rescued: string[] = [];
+      for (const p of list) {
+        const note = String(p.note || "").trim();
+        if (!String(p.name || "").trim() && note) {
+          p.name = note.charAt(0).toUpperCase() + note.slice(1);
+          p.note = "";
+          rescued.push(p.name);
+        }
+      }
+      if (rescued.length) {
+        console.log(`[names] Názov doplnený z poznámky: ${rescued.join(", ")}`);
+      }
+      return list;
+    };
+
     // Strany z dávok, ktoré úplne zlyhali (chyba API / neplatný JSON). Bez
     // tohto sa celé 4 strany potichu stratili (reálny prípad: Biedronka
     // 23.–28. 11., chýbali celé strany s ovocím a zeleninou) — coverage ich
@@ -1374,7 +1394,8 @@ Use ONLY the key before ":". Dates may be null. "page" must match the page marke
         meta.date_from = parsed.meta.date_from;
       if (!meta.date_to && parsed.meta?.date_to)
         meta.date_to = parsed.meta.date_to;
-      if (Array.isArray(parsed.products)) allProducts.push(...parsed.products);
+      if (Array.isArray(parsed.products))
+        allProducts.push(...rescueNames(parsed.products));
     }
 
     // ─── Coverage check + automatic re-run of under-extracted pages ───
@@ -1665,6 +1686,7 @@ CRITICAL: never invent products and never output a variant that is not printed (
           continue;
         }
         const rerunProducts = res.parsed?.products;
+        if (Array.isArray(rerunProducts)) rescueNames(rerunProducts);
         if (Array.isArray(rerunProducts) && rerunProducts.length > 0) {
           // Re-run číta TÚ ISTÚ stranu znova a má IBA DOPĹŇAŤ, nie mazať
           // ani zlučovať. Preskočí sa jedine položka, ktorá už na strane
