@@ -42,6 +42,13 @@ type Payload = {
     revenue: number;
     platforms: { platform: string; users: number; newUsers: number }[];
     sources?: { name: string; revenue: number; impressions: number }[];
+    /** Predplatné a dary z Google Play (€, s DPH, pred poplatkom Google). */
+    purchases?: {
+      count: number;
+      refunds: number;
+      revenueEur: number;
+      byKind: { name: string; count: number; revenueEur: number }[];
+    };
   };
   warnings: string[];
 };
@@ -352,7 +359,49 @@ export default function PrehladPage() {
                 value={data ? `$${fmt(data.totals.revenue, 2)}` : "—"}
                 note="za zvolené obdobie"
               />
+              <Stat
+                label="Predplatné a dary"
+                value={
+                  data?.totals.purchases
+                    ? `${fmt(data.totals.purchases.revenueEur, 2)} €`
+                    : "—"
+                }
+                note={
+                  data?.totals.purchases
+                    ? `${fmt(data.totals.purchases.count)} nákupov${
+                        data.totals.purchases.refunds
+                          ? ` · ${fmt(data.totals.purchases.refunds)} vrátených`
+                          : ""
+                      } · Google Play, s DPH, pred poplatkom 15 %`
+                    : "Google Play"
+                }
+              />
             </div>
+
+            {(data?.totals.purchases?.byKind ?? []).length > 0 && (
+              <Card title="Predplatné a dary podľa druhu">
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {data!.totals.purchases!.byKind.map((k) => (
+                    <div
+                      key={k.name}
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        fontSize: 14,
+                      }}
+                    >
+                      <span style={{ fontWeight: 600 }}>{k.name}</span>
+                      <span style={{ color: MUTED }}>
+                        <span style={{ color: INK, fontWeight: 600 }}>
+                          {fmt(k.revenueEur, 2)} €
+                        </span>{" "}
+                        · {fmt(k.count)} nákupov
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </Card>
+            )}
 
             {(data?.totals.sources ?? []).length > 0 && (
               <Card title="Výnos podľa zdroja">

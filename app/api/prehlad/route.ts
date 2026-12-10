@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import crypto from "crypto";
+import zlib from "zlib";
 
 // ---------------------------------------------------------------------------
 // Prehľad appky — čísla z troch zdrojov na jednom mieste, spojené podľa dátumu.
@@ -364,6 +365,154 @@ async function loadLevelPlay(
   }
 }
 
+// ---------------------------------------------------------------------------
+// Predplatné a dary z Google Play.
+//
+// Google každý deň dopĺňa predajný prehľad sales/salesreport_YYYYMM.zip do
+// úložiska vývojárskeho účtu (to isté, kde sú štatistiky inštalácií). Servisný
+// účet tam má prístup cez právo „Zobraziť finančné údaje" v Play Console.
+// Súbor vznikne až pri prvom predaji v mesiaci — kým nie je, je to 0.
+//
+// Suma = čo zaplatil zákazník (s DPH, pred poplatkom Google 15 %). CZK a PLN
+// sa prepočítavajú pevným približným kurzom — na prehľad to stačí.
+// ---------------------------------------------------------------------------
+
+const PLAY_BUCKET = "pubsite_prod_5045207006246124506";
+const EUR_RATE: Record<string, number> = { EUR: 1, CZK: 1 / 25, PLN: 1 / 4.3, USD: 1 / 1.08 };
+
+type Purchases = {
+  count: number;
+  refunds: number;
+  revenueEur: number;
+  byKind: { name: string; count: number; revenueEur: number }[];
+  byDate: Map<string, number>;
+};
+
+/** Rozbalí prvý súbor zo ZIPu (Google tam dáva jeden CSV). */
+function unzipFirst(buf: Buffer): string {
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= 0; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) throw new Error("neplatný ZIP");
+  const cd = buf.readUInt32LE(eocd + 16);
+  const method = buf.readUInt16LE(cd + 10);
+  const compSize = buf.readUInt32LE(cd + 20);
+  const local = buf.readUInt32LE(cd + 42);
+  const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
+  const data = buf.subarray(start, start + compSize);
+  const raw = method === 0 ? data : zlib.inflateRawSync(data);
+  // Google CSV býva v UTF-16 alebo UTF-8 s BOM.
+  if (raw[0] === 0xff && raw[1] === 0xfe) return raw.toString("utf16le").slice(1);
+  return raw.toString("utf8").replace(/^﻿/, "");
+}
+
+function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"' && text[i + 1] === '"') {
+        cell += '"';
+        i++;
+      } else if (c === '"') q = false;
+      else cell += c;
+    } else if (c === '"') q = true;
+    else if (c === ",") {
+      row.push(cell);
+      cell = "";
+    } else if (c === "\n" || c === "\r") {
+      if (c === "\r" && text[i + 1] === "\n") i++;
+      row.push(cell);
+      if (row.some((x) => x !== "")) rows.push(row);
+      row = [];
+      cell = "";
+    } else cell += c;
+  }
+  row.push(cell);
+  if (row.some((x) => x !== "")) rows.push(row);
+  return rows;
+}
+
+async function loadPlaySales(from: string, to: string, warnings: string[]): Promise<Purchases> {
+  const out: Purchases = { count: 0, refunds: 0, revenueEur: 0, byKind: [], byDate: new Map() };
+  const token = await googleToken("https://www.googleapis.com/auth/devstorage.read_only");
+  if (!token) return out;
+
+  const months: string[] = [];
+  const d = new Date(`${from.slice(0, 7)}-01T00:00:00Z`);
+  while (d.toISOString().slice(0, 7) <= to.slice(0, 7)) {
+    months.push(d.toISOString().slice(0, 7).replace("-", ""));
+    d.setUTCMonth(d.getUTCMonth() + 1);
+  }
+
+  const kinds = new Map<string, { count: number; revenueEur: number }>();
+  const unknownCur = new Set<string>();
+  for (const m of months) {
+    try {
+      const res = await fetch(
+        `https://storage.googleapis.com/storage/v1/b/${PLAY_BUCKET}/o/${encodeURIComponent(`sales/salesreport_${m}.zip`)}?alt=media`,
+        { headers: { Authorization: `Bearer ${token}` } },
+      );
+      if (res.status === 404) continue; // v tom mesiaci ešte nebol predaj
+      if (!res.ok) {
+        warnings.push(`Play predaje ${m}: HTTP ${res.status}`);
+        continue;
+      }
+      const rows = parseCsv(unzipFirst(Buffer.from(await res.arrayBuffer())));
+      const head = rows[0] ?? [];
+      const col = (name: string) => head.findIndex((h) => h.trim().toLowerCase() === name);
+      const iDate = col("order charged date");
+      const iStatus = col("financial status");
+      const iSku = col("sku id");
+      const iCur = col("currency of sale");
+      const iAmount = col("charged amount");
+      if ([iDate, iStatus, iSku, iCur, iAmount].some((i) => i < 0)) {
+        warnings.push(`Play predaje ${m}: neznámy formát prehľadu.`);
+        continue;
+      }
+      for (const r of rows.slice(1)) {
+        const date = r[iDate];
+        if (!date || date < from || date > to) continue;
+        const status = (r[iStatus] ?? "").toLowerCase();
+        const refund = status.includes("refund");
+        if (!refund && !status.includes("charged")) continue;
+        const cur = r[iCur];
+        const rate = EUR_RATE[cur];
+        if (rate === undefined) unknownCur.add(cur);
+        const eur = Math.abs(Number(String(r[iAmount]).replace(/,/g, "")) || 0) * (rate ?? 0);
+        const sku = r[iSku] ?? "";
+        const kind = sku.startsWith("cap_vip_") ? "Predplatné" : sku.startsWith("cap_dar_") ? "Dary" : sku;
+        const k = kinds.get(kind) ?? { count: 0, revenueEur: 0 };
+        if (refund) {
+          out.refunds++;
+          k.revenueEur -= eur;
+          out.revenueEur -= eur;
+          out.byDate.set(date, (out.byDate.get(date) ?? 0) - eur);
+        } else {
+          out.count++;
+          k.count++;
+          k.revenueEur += eur;
+          out.revenueEur += eur;
+          out.byDate.set(date, (out.byDate.get(date) ?? 0) + eur);
+        }
+        kinds.set(kind, k);
+      }
+    } catch (e) {
+      warnings.push(`Play predaje ${m}: ${e instanceof Error ? e.message : "chyba"}`);
+    }
+  }
+  if (unknownCur.size) warnings.push(`Play predaje: neznáma mena ${[...unknownCur].join(", ")} (nepočíta sa).`);
+  out.byKind = [...kinds.entries()].map(([name, v]) => ({ name, ...v }));
+  return out;
+}
+
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   // Dátum bez času a v miestnom čase. `toISOString()` prepína do UTC a pri
@@ -415,12 +564,16 @@ export async function GET(req: Request) {
     Math.round((to.getTime() - from.getTime()) / (24 * 3600 * 1000)) + 1;
 
   const warnings: string[] = [];
-  const [ga4, period, ads, lp] = await Promise.all([
+  const [ga4, period, ads, lp, play] = await Promise.all([
     loadGa4(iso(from), iso(to), warnings),
     loadGa4Period(iso(from), iso(to), warnings),
     loadAppodeal(iso(from), iso(to), warnings),
     loadLevelPlay(iso(from), iso(to), warnings),
+    loadPlaySales(iso(from), iso(to), warnings),
   ]);
+  // App Store predaje cez API potrebujú kľúč App Store Connect s rolou Finance
+  // (kľúč na overovanie nákupov na to nestačí).
+  warnings.push("App Store: predplatné a dary z iPhonu zatiaľ nie sú napojené.");
 
   // „Etc/GMT-2" je pevný posun UTC+2 — nepreskakuje na zimný čas. Od konca
   // októbra by GA4 dni končili o hodinu inak než slovenské. Nech to vidno.
@@ -503,6 +656,13 @@ export async function GET(req: Request) {
         },
         ...lp.networks.map((n) => ({ ...n, name: `LevelPlay · ${n.name}` })),
       ],
+      // Predplatné a dary (Google Play) — v eurách, s DPH, pred poplatkom Google.
+      purchases: {
+        count: play.count,
+        refunds: play.refunds,
+        revenueEur: play.revenueEur,
+        byKind: play.byKind,
+      },
     },
     warnings,
   });
