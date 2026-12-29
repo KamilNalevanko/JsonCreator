@@ -448,6 +448,90 @@ async function runPool<T, R>(
 // presnejší na ceny a ~5× lacnejší — viď scripts/bench-results.jsonl.
 const DEFAULT_AI_MODEL = "gpt-6-luna";
 
+type TextLine = { text: string; cx: number; cy: number };
+
+// Poradie produktov v rámci strany ako na papieri: riadok po riadku, zľava
+// doprava. Model vracia produkty v poradí textovej vrstvy PDF, ktoré býva
+// náhodné (zákazník pri kontrole „skáče" po strane a hľadá). Poloha produktu =
+// riadok textovej vrstvy, ktorý sa najviac zhoduje s jeho názvom (zriedkavé
+// slová vážia viac, aby značka z bannera nestiahla všetko k sebe). Produkt bez
+// zhody ostane hneď za predchádzajúcim. Strany bez textovej vrstvy (napr.
+// naskenované letáky) ostávajú v poradí od modelu — ten číta obrázok po rade.
+const readingWords = (s: string) =>
+  (s || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 3)
+    .map((w) => w.slice(0, 5));
+
+function sortByReadingOrder<T extends { name?: string; page?: number | null }>(
+  items: T[],
+  getPage: (pageNum: number) => { lines: TextLine[]; width: number; height: number } | null,
+): T[] {
+  const byPage = new Map<number, T[]>();
+  for (const it of items) {
+    const p = it.page ?? 0;
+    if (!byPage.has(p)) byPage.set(p, []);
+    byPage.get(p)!.push(it);
+  }
+  const out: T[] = [];
+  for (const p of [...byPage.keys()].sort((a, b) => a - b)) {
+    const group = byPage.get(p)!;
+    const data = group.length > 1 && p > 0 ? getPage(p) : null;
+    if (!data || data.lines.length < 5) {
+      out.push(...group);
+      continue;
+    }
+    const lineWords = data.lines.map((l) => new Set(readingWords(l.text)));
+    const df = new Map<string, number>();
+    for (const set of lineWords) for (const w of set) df.set(w, (df.get(w) || 0) + 1);
+    const pos: ({ x: number; y: number } | null)[] = group.map((it) => {
+      const words = [...new Set(readingWords(it.name || ""))];
+      let best = -1;
+      let bestScore = 0;
+      lineWords.forEach((set, i) => {
+        let score = 0;
+        for (const w of words) if (set.has(w)) score += 1 / (df.get(w) || 1);
+        if (score > bestScore) {
+          bestScore = score;
+          best = i;
+        }
+      });
+      if (best < 0 || bestScore < 0.5) return null;
+      const l = data.lines[best];
+      return { x: l.cx / data.width, y: l.cy / data.height };
+    });
+    if (!pos.some(Boolean)) {
+      out.push(...group);
+      continue;
+    }
+    // Bez zhody → pozícia predchádzajúceho (resp. nasledujúceho) produktu.
+    const firstKnown = pos.find(Boolean)!;
+    let last = firstKnown;
+    const filled = pos.map((q, i) => {
+      if (q) last = q;
+      return { it: group[i], i, ...(q || last) };
+    });
+    filled.sort((a, b) => a.y - b.y || a.i - b.i);
+    const ROW_TOL = 0.06;
+    let row: typeof filled = [];
+    const flush = () => {
+      row.sort((a, b) => a.x - b.x || a.i - b.i);
+      out.push(...row.map((r) => r.it));
+      row = [];
+    };
+    for (const f of filled) {
+      if (row.length && f.y - row[0].y > ROW_TOL) flush();
+      row.push(f);
+    }
+    flush();
+  }
+  return out;
+}
+
 // GPT-5 / o-series reasoning models only accept the default temperature (1) and
 // reject the max_tokens param the Supabase proxy forwards — omit both for them.
 // Classic models (gpt-4.1-mini, gpt-4o-mini…) keep temperature 0 + a token cap.
@@ -1134,6 +1218,7 @@ DATES (per product):
 - If the product has NO its own printed dates (validity comes only from a page/flyer header), leave "date_from"/"date_to" EMPTY — do not copy the header date into every product.
 - Do NOT keep offer dates in "note"; the date belongs only in the date fields.
 
+ORDER: list a page's products in the visual reading order of its IMAGE — top row from left to right, then the next row — NOT in text-layer order.
 INPUT: each page = text layer + image. Use the text to verify names/brands/amounts/prices; use the image to map text to the right product and to read package logos. Ignore footer/banner/QR/website/non-food text.
 
 FOOD vs NON-FOOD (language-independent — judge by what the product actually is, not by keywords):
@@ -2367,7 +2452,23 @@ ${PLACEMENTS_PROMPT}`;
     // or "Kaizerka" shown without a number). Both prices empty => skip.
     const hasPrice = (p: { price_sale?: string; price_regular?: string }) =>
       Boolean((p.price_sale || "").trim() || (p.price_regular || "").trim());
-    const pricedItems = items.filter(hasPrice);
+    const pricedItems = sortByReadingOrder(items.filter(hasPrice), (pageNum) => {
+      try {
+        const pg = doc.loadPage(pageNum - 1);
+        const [, , w, h] = pg.getBounds();
+        const json = JSON.parse(pg.toStructuredText().asJSON()) as {
+          blocks?: { lines?: { text?: string; bbox?: { x: number; y: number; w: number; h: number } }[] }[];
+        };
+        const lines: TextLine[] = [];
+        for (const b of json.blocks || [])
+          for (const l of b.lines || [])
+            if (l.text && l.bbox)
+              lines.push({ text: l.text, cx: l.bbox.x + l.bbox.w / 2, cy: l.bbox.y + l.bbox.h / 2 });
+        return { lines, width: w || 1, height: h || 1 };
+      } catch {
+        return null;
+      }
+    });
     if (pricedItems.length < items.length) {
       const dropped = items.filter((p) => !hasPrice(p));
       console.log(

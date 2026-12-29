@@ -127,6 +127,55 @@ async function sendFcm(
   return { ok: false, error: `HTTP ${res.status}: ${txt.slice(0, 300)}` };
 }
 
+// Naplánovaný NOVÝ LETÁK (editor → /api/flyer-notify so sendAt): ide len
+// zariadeniam, ktoré majú obchod zaškrtnutý (`watchdog_subscriptions.shops`),
+// rovnako ako okamžité upozornenie z editora.
+async function tokensForShop(country: string, shop: string): Promise<string[]> {
+  const tokens: string[] = [];
+  const pageSize = 1000;
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await sb
+      .from("watchdog_subscriptions")
+      .select("token")
+      .eq("country", country)
+      .filter("shops", "cs", JSON.stringify([shop])) // rovnaký filter ako editor (jsonb)
+      .range(from, from + pageSize - 1);
+    if (error) throw new Error(error.message);
+    for (const r of data ?? []) if (r.token) tokens.push(String(r.token));
+    if (!data || data.length < pageSize) break;
+  }
+  return [...new Set(tokens)];
+}
+
+async function sendToTokens(
+  tokens: string[],
+  title: string,
+  body: string,
+  data: Record<string, string>,
+): Promise<{ ok: boolean; sent: number; error?: string }> {
+  let sent = 0;
+  let lastError = "";
+  const PAR = 20;
+  for (let i = 0; i < tokens.length; i += PAR) {
+    const results = await Promise.all(
+      tokens.slice(i, i + PAR).map((token) => sendFcm({ token }, title, body, data)),
+    );
+    for (const r of results) {
+      if (r.ok) sent++;
+      else lastError = r.error ?? "send failed";
+    }
+  }
+  return {
+    ok: tokens.length === 0 || sent > 0,
+    sent,
+    error: tokens.length === 0
+      ? "Nikto nemá tento obchod zaškrtnutý."
+      : sent < tokens.length
+      ? `Odoslané ${sent}/${tokens.length}. ${lastError}`.slice(0, 500)
+      : undefined,
+  };
+}
+
 // deno-lint-ignore no-explicit-any
 Deno.serve(async () => {
   try {
@@ -165,13 +214,27 @@ Deno.serve(async () => {
       const target = row.token
         ? { token: String(row.token) }
         : { condition };
+      const flyerShop = !row.token && data.type === "flyer" ? data.shop : "";
 
-      const result = await sendFcm(
-        target,
-        String(row.title ?? ""),
-        String(row.message ?? ""),
-        data,
-      );
+      let result: { ok: boolean; error?: string };
+      let flyerRecipients = 0;
+      if (flyerShop) {
+        const tokens = await tokensForShop(country, flyerShop);
+        flyerRecipients = tokens.length;
+        result = await sendToTokens(
+          tokens,
+          String(row.title ?? ""),
+          String(row.message ?? ""),
+          data,
+        );
+      } else {
+        result = await sendFcm(
+          target,
+          String(row.title ?? ""),
+          String(row.message ?? ""),
+          data,
+        );
+      }
 
       await sb
         .from("scheduled_notifications")
@@ -186,7 +249,11 @@ Deno.serve(async () => {
       try {
         await sb.from("push_log").insert({
           source: "scheduled",
-          target: row.token ? "test zariadenie" : condition,
+          target: row.token
+            ? "test zariadenie"
+            : flyerShop
+            ? `tokeny (${flyerShop}, ${flyerRecipients})`
+            : condition,
           country,
           type: data.type ?? null,
           title: String(row.title ?? "").slice(0, 200),

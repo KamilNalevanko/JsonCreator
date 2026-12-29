@@ -18,6 +18,8 @@ interface AiItem {
   categoryKey?: string;
   subcategoryKey?: string;
   placementKey?: string;
+  /** Zaradenie zmenil človek v editore → má prednosť pred DB. */
+  placementEdited?: boolean;
 }
 
 /* Pomocná fn: vráti novú hodnotu, ale ak je prázdna, ponechá starú z DB */
@@ -98,9 +100,13 @@ export async function POST(req: Request) {
       // Pre nové záznamy: použi AI hodnoty
       const resolvedNameKey = nameKey;
       const resolvedName = existing ? (db.name || item.name.trim()) : item.name.trim();
-      const resolvedCategory = existing ? (db.category || item.categoryKey || "") : (item.categoryKey || "");
-      const resolvedSubcategory = existing ? (db.subcategory || item.subcategoryKey || "") : (item.subcategoryKey || "");
-      const resolvedPlacement = existing ? (db.placement || item.placementKey || "") : (item.placementKey || "");
+      // Ručná oprava v editore (placementEdited) VŽDY vyhrá — inak sa oprava
+      // známeho produktu (napr. šunka zo šunkovej salámy) pri uložení tíško
+      // vrátila na staré zaradenie z DB.
+      const keepDb = existing && !(item.placementEdited && item.placementKey);
+      const resolvedCategory = keepDb ? (db.category || item.categoryKey || "") : (item.categoryKey || "");
+      const resolvedSubcategory = keepDb ? (db.subcategory || item.subcategoryKey || "") : (item.subcategoryKey || "");
+      const resolvedPlacement = keepDb ? (db.placement || item.placementKey || "") : (item.placementKey || "");
 
       const resolvedAmount = mergeField(item.amount || "", db.amount || "");
       const resolvedUnit = mergeField(item.unit || "", db.unit || "");

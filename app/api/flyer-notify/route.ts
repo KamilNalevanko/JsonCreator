@@ -111,6 +111,50 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Chýba shop alebo country." }, { status: 400 });
     }
 
+    const t = TEXTS[country] ?? TEXTS.sk;
+    const name = prettyShop(shop);
+    // Do textu pridáme platnosť akcie — je to prvé, čo zákazníka zaujíma.
+    const day = (iso: string) => {
+      const d = new Date(iso);
+      return Number.isNaN(d.getTime()) ? "" : `${d.getDate()}. ${d.getMonth() + 1}.`;
+    };
+    const range = dateFrom && dateTo ? `${day(dateFrom)} – ${day(dateTo)}` : "";
+    // „Platí" je SK/CZ — poľsky „Ważna" (gazetka je ženského rodu).
+    const validWord = country === "pl" ? "Ważna" : "Platí";
+    const bodyText = range ? `${t.body} ${validWord} ${range}` : t.body;
+
+    // Naplánované upozornenie (napr. leták nahratý ráno, upozornenie večer):
+    // uloží sa do `scheduled_notifications` a odošle ho Supabase funkcia
+    // `scheduled-push` — cielene tým, čo majú obchod zaškrtnutý. PC môže byť vypnuté.
+    const sendAt = (body?.sendAt || "").toString().trim();
+    if (sendAt) {
+      const when = new Date(sendAt);
+      if (Number.isNaN(when.getTime()) || when.getTime() < Date.now() - 60_000) {
+        return NextResponse.json({ error: "Neplatný alebo minulý čas upozornenia." }, { status: 400 });
+      }
+      const res = await fetch(`${SUPABASE_URL}/rest/v1/scheduled_notifications`, {
+        method: "POST",
+        headers: {
+          apikey: SERVICE_KEY,
+          Authorization: `Bearer ${SERVICE_KEY}`,
+          "Content-Type": "application/json",
+          Prefer: "return=representation",
+        },
+        body: JSON.stringify({
+          country: country === "cs" ? "cz" : country,
+          title: t.title(name),
+          message: bodyText,
+          data: { type: "flyer", shop },
+          send_at: when.toISOString(),
+        }),
+      });
+      if (!res.ok) {
+        const text = await res.text();
+        return NextResponse.json({ error: `Naplánovanie zlyhalo: ${text.slice(0, 300)}` }, { status: 500 });
+      }
+      return NextResponse.json({ ok: true, scheduled: true, send_at: when.toISOString(), shop: name });
+    }
+
     const tokens = await tokensForShop(country, shop);
     if (!tokens.length) {
       await logPush({
@@ -131,17 +175,6 @@ export async function POST(req: Request) {
       });
     }
 
-    const t = TEXTS[country] ?? TEXTS.sk;
-    const name = prettyShop(shop);
-    // Do textu pridáme platnosť akcie — je to prvé, čo zákazníka zaujíma.
-    const day = (iso: string) => {
-      const d = new Date(iso);
-      return Number.isNaN(d.getTime()) ? "" : `${d.getDate()}. ${d.getMonth() + 1}.`;
-    };
-    const range = dateFrom && dateTo ? `${day(dateFrom)} – ${day(dateTo)}` : "";
-    // „Platí" je SK/CZ — poľsky „Ważna" (gazetka je ženského rodu).
-    const validWord = country === "pl" ? "Ważna" : "Platí";
-    const bodyText = range ? `${t.body} ${validWord} ${range}` : t.body;
     const messaging = getMessaging(getAdminApp());
 
     let sent = 0;

@@ -98,12 +98,19 @@ type AiExtractItem = {
   historyTotal?: number;
   /** Pôvodná voľba AI, ak ju história automaticky opravila. */
   aiPlacementKey?: string;
+  /** Zaradenie zmenil človek → pri uložení má prednosť pred zaradením z DB. */
+  placementEdited?: boolean;
+  /** Výsledok „🔎 Skontrolovať zaradenia" (dôvod + návrh zaradenia). */
+  checkIssue?: string;
+  checkSuggest?: string;
+  checkSuggestSub?: string;
 };
 
 /** Kategória a podkategória k zaradeniu (podľa hierarchie). */
-const placementPath = (pk: string) => {
+const placementPath = (pk: string, subKey?: string) => {
   for (const c of hierarchy) {
     for (const sub of c["Podkategórie"] || []) {
+      if (subKey && sub["Podkategória"] !== subKey) continue;
       if ((sub["Zaradenia"] || []).some((z) => z["Zaradenie"] === pk)) {
         return { categoryKey: c["Kategória"], subcategoryKey: sub["Podkategória"], placementKey: pk };
       }
@@ -587,6 +594,7 @@ export default function Home() {
 
   const [isAiSaving, setIsAiSaving] = useState(false);
   const [isAiExtracting, setIsAiExtracting] = useState(false);
+  const [isAiChecking, setIsAiChecking] = useState(false);
   // Nahratie letáka na PREZERANIE v appke (rozreže PDF na strany).
   const [isFlyerUploading, setIsFlyerUploading] = useState(false);
   const [showLetakyModal, setShowLetakyModal] = useState(false);
@@ -594,6 +602,8 @@ export default function Home() {
   // skončení akcie leták prestane zobrazovať.
   const [flyerDateFrom, setFlyerDateFrom] = useState("");
   const [flyerDateTo, setFlyerDateTo] = useState("");
+  /** Kedy poslať upozornenie na nový leták ("" = hneď po nahratí). */
+  const [flyerNotifyAt, setFlyerNotifyAt] = useState("");
   const [flyerUploadMsg, setFlyerUploadMsg] = useState<
     { ok: boolean; text: string } | null
   >(null);
@@ -1064,11 +1074,15 @@ export default function Home() {
               shop: aiShop,
               dateFrom: flyerDateFrom,
               dateTo: flyerDateTo,
+              // Prázdne = hneď; inak naplánované (odošle server aj pri vypnutom PC).
+              sendAt: flyerNotifyAt ? new Date(flyerNotifyAt).toISOString() : undefined,
             }),
           });
           const njson = await nres.json().catch(() => ({}));
           notifyNote = njson?.error
             ? ` — upozornenie sa neposlalo: ${njson.error}`
+            : njson?.scheduled
+            ? ` — upozornenie naplánované na ${new Date(njson.send_at).toLocaleString("sk-SK", { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" })}`
             : ` — upozornenie poslané ${njson?.sent ?? 0} používateľom`;
         } catch (e) {
           notifyNote = ` — upozornenie sa neposlalo: ${e instanceof Error ? e.message : String(e)}`;
@@ -1253,6 +1267,54 @@ export default function Home() {
       setAiExtractError(err instanceof Error ? err.message : t("ai_extract_failed"));
     } finally {
       setIsAiExtracting(false);
+    }
+  };
+
+  // „🔎 Skontrolovať zaradenia": AI prejde celý zoznam a označí len zjavne
+  // zlé zaradenia (údené v čerstvom mäse, šunka v šunkovej saláme…). Nič
+  // nemení samo — pri produkte ukáže dôvod a návrh, ktorý sa použije klikom.
+  const handleAiCheck = async () => {
+    setAiExtractError("");
+    setIsAiChecking(true);
+    try {
+      const res = await fetch("/api/ai/check-placements", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items: aiExtracted.map((it, i) => ({
+            i,
+            name: it.name,
+            note: it.note,
+            amount: it.amount,
+            unit: it.unit,
+            placementKey: it.placementKey,
+            subcategoryKey: it.subcategoryKey,
+          })),
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.ok) {
+        setAiExtractError(json.error || "Kontrola zaradení zlyhala.");
+        return;
+      }
+      const issues = new Map<number, { problem: string; suggest: string; suggestSub: string }>(
+        (json.issues || []).map((x: { i: number; problem: string; suggest: string; suggestSub: string }) => [x.i, x]),
+      );
+      setAiExtracted((prev) =>
+        prev.map((it, i) => {
+          const hit = issues.get(i);
+          return { ...it, checkIssue: hit?.problem, checkSuggest: hit?.suggest || undefined, checkSuggestSub: hit?.suggestSub || undefined };
+        }),
+      );
+      setAiExtractStatus(
+        issues.size
+          ? `🔎 Kontrola: ${issues.size} podozrivých zaradení — sú označené fialovo`
+          : "🔎 Kontrola: zaradenia vyzerajú v poriadku",
+      );
+    } catch (err) {
+      setAiExtractError(err instanceof Error ? err.message : "Kontrola zaradení zlyhala.");
+    } finally {
+      setIsAiChecking(false);
     }
   };
 
@@ -3156,6 +3218,17 @@ export default function Home() {
                     </button>
                   </span>
                 ) : null}
+                {aiExtracted.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={handleAiCheck}
+                    disabled={isAiChecking || isAiExtracting}
+                    title="AI prejde zoznam a označí zjavne zlé zaradenia (napr. údené mäso v čerstvom, šunka v šunkovej saláme) s návrhom opravy"
+                    className="rounded-full bg-violet-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:brightness-110 disabled:opacity-50"
+                  >
+                    {isAiChecking ? "Kontrolujem…" : "🔎 Skontrolovať zaradenia"}
+                  </button>
+                ) : null}
                 {isAiExtracting ? (
                   <span className="text-xs font-medium tabular-nums text-[color:var(--ink)]">⏱ {Math.floor(aiElapsedSec / 60)}:{String(aiElapsedSec % 60).padStart(2, "0")}</span>
                 ) : aiElapsedSec > 0 ? (
@@ -3219,6 +3292,23 @@ export default function Home() {
                       </svg>
                     </button>
                   </span>
+                </label>
+                <label
+                  className="flex items-center gap-2 text-xs font-semibold text-[color:var(--ink)]"
+                  title="Leták je v appke hneď po nahratí. Tu sa dá oneskoriť len upozornenie (napr. na večer, keď ľudia viac pozerajú). Prázdne = poslať hneď."
+                >
+                  🔔 Upozorniť
+                  <input
+                    type="datetime-local"
+                    value={flyerNotifyAt}
+                    onChange={(e) => setFlyerNotifyAt(e.target.value)}
+                    className="rounded-xl border border-black/10 bg-[var(--surface)] px-2 py-1.5 text-xs text-[color:var(--ink)] shadow-sm outline-none"
+                  />
+                  {flyerNotifyAt ? (
+                    <button type="button" onClick={() => setFlyerNotifyAt("")} className="rounded-full border border-black/15 px-2 py-0.5 text-[10px] font-semibold hover:border-black/40">hneď</button>
+                  ) : (
+                    <span className="text-[10px] font-medium text-[color:var(--muted)]">hneď</span>
+                  )}
                 </label>
                 <button
                   type="button"
@@ -3315,6 +3405,8 @@ export default function Home() {
                           ? "border-red-600 border-2 bg-red-100 shadow-md ring-2 ring-red-400"
                           : aiDupRows.has(idx)
                           ? "border-red-500 bg-red-50 shadow-md ring-2 ring-red-300"
+                          : item.checkIssue
+                          ? "border-violet-500 border-2 bg-violet-50 shadow-md ring-2 ring-violet-300"
                           : aiUnplacedRows.has(idx)
                           ? "border-amber-500 border-dashed bg-amber-50 shadow-md ring-2 ring-amber-300"
                           : aiEditingIdx === idx
@@ -3324,6 +3416,15 @@ export default function Home() {
                       onFocus={() => setAiEditingIdx(idx)}
                       onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setAiEditingIdx(null); }}
                     >
+                      {item.checkIssue && (
+                        <div className="mb-1 flex flex-wrap items-center gap-2 rounded-md bg-violet-600 px-2 py-1 text-[11px] font-semibold text-white">
+                          <span>🔎 {item.checkIssue}{item.checkSuggest ? ` → návrh: ${item.checkSuggestSub ? `${locLabelFor(item.checkSuggestSub).replace(/\s+/g, " ")} › ` : ""}${locLabelFor(item.checkSuggest)}` : ""}</span>
+                          {item.checkSuggest && placementPath(item.checkSuggest, item.checkSuggestSub) ? (
+                            <button tabIndex={-1} onClick={() => { const path = placementPath(item.checkSuggest || "", item.checkSuggestSub); if (path) setAiExtracted(prev => prev.map((it, i) => i === idx ? { ...it, ...path, placementEdited: true, checkIssue: undefined, checkSuggest: undefined } : it)); }} className="rounded bg-white px-1.5 py-0.5 text-violet-700 hover:bg-violet-100">Použiť návrh</button>
+                          ) : null}
+                          <button tabIndex={-1} onClick={() => setAiExtracted(prev => prev.map((it, i) => i === idx ? { ...it, checkIssue: undefined, checkSuggest: undefined } : it))} className="rounded bg-violet-500 px-1.5 py-0.5 hover:bg-violet-400">Je to OK</button>
+                        </div>
+                      )}
                       {/* Blokujúca chyba ceny — dôvod priamo pri produkte */}
                       {aiPriceIssues.has(idx) && (
                         <div className="mb-1 rounded-md bg-red-600 px-2 py-1 text-[11px] font-bold text-white">
@@ -3383,7 +3484,7 @@ export default function Home() {
                           const nsubs = hierarchy.find(c => c["Kategória"] === nc)?.["Podkategórie"] || [];
                           const ns = nsubs[0]?.["Podkategória"] || "";
                           const np = nsubs[0]?.["Zaradenia"]?.[0]?.["Zaradenie"] || "";
-                          const updated = { ...item, categoryKey: nc, subcategoryKey: ns, placementKey: np };
+                          const updated = { ...item, categoryKey: nc, subcategoryKey: ns, placementKey: np, placementEdited: true, checkIssue: undefined, checkSuggest: undefined };
                           setAiExtracted(prev => prev.map((it, i) => i === idx ? updated : it));
                         }}>
                           <option value="">{t("ai_select_category")}</option>
@@ -3392,7 +3493,7 @@ export default function Home() {
                         <select className={`${sel} ${!aiSubcat ? "border-red-400 ring-1 ring-red-300" : ""}`} value={aiSubcat} disabled={!aiCat} onChange={e => {
                           const ns = e.target.value;
                           const np = aiSubcats.find(s => s["Podkategória"] === ns)?.["Zaradenia"]?.[0]?.["Zaradenie"] || "";
-                          const updated = { ...item, subcategoryKey: ns, placementKey: np };
+                          const updated = { ...item, subcategoryKey: ns, placementKey: np, placementEdited: true, checkIssue: undefined, checkSuggest: undefined };
                           setAiExtracted(prev => prev.map((it, i) => i === idx ? updated : it));
                         }}>
                           <option value="">{t("ai_select_subcategory")}</option>
@@ -3400,7 +3501,7 @@ export default function Home() {
                         </select>
                         <select className={`${sel} ${!item.placementKey ? "border-red-400 ring-1 ring-red-300" : ""}`} value={item.placementKey || ""} disabled={!aiSubcat} onChange={e => {
                           const np = e.target.value;
-                          upd("placementKey", np);
+                          setAiExtracted(prev => prev.map((it, i) => i === idx ? { ...it, placementKey: np, placementEdited: true, checkIssue: undefined, checkSuggest: undefined } : it));
                         }}>
                           <option value="">{t("ai_select_placement")}</option>
                           {aiPlacements.map(p => <option key={p["Zaradenie"]} value={p["Zaradenie"]}>{locLabelFor(p["Zaradenie"])}</option>)}
@@ -3411,7 +3512,7 @@ export default function Home() {
                         const hk = item.historyPlacementKey || "";
                         const setPk = (pk: string) => {
                           const path = placementPath(pk);
-                          if (path) setAiExtracted(prev => prev.map((it, i) => i === idx ? { ...it, ...path } : it));
+                          if (path) setAiExtracted(prev => prev.map((it, i) => i === idx ? { ...it, ...path, placementEdited: true } : it));
                         };
                         const vars = { count: String(item.historyCount || 0), total: String(item.historyTotal || 0) };
                         if (item.aiPlacementKey && item.placementKey === hk) {
