@@ -84,3 +84,54 @@ export function calculateUnitPrice(
   if (unitText === "g" || unitText === "ml") multiplier = 1000;
   return ((priceNum / amountNum) * multiplier).toFixed(2).replace(".", ",");
 }
+
+// Oprava roka pri akcii cez prelom rokov. Leták „od 28.12. do 3.1. 2027"
+// dával obom dátumom rok 2027 (28.12.2027 → appka produkt skryla ako budúci),
+// leták bez roka dával „30.12.2026 – 02.01.2026" (hneď expirovaný). Keď je
+// „do" pred „od" (alebo je rok úplne mimo), vyskúšajú sa susedné roky a vyberie
+// sa variant s najmenej zmenami a rozumnou dĺžkou akcie (≤ 120 dní); pri
+// remíze ten bližší k dnešku. Inak sa dátumy nechajú tak, ako prišli.
+export function repairDateRange(
+  from: string,
+  to: string,
+  today: Date = new Date(),
+): { date_from: string; date_to: string; changed: boolean } {
+  const re = /^(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{1,4})$/;
+  const a = String(from || "").trim().match(re);
+  const b = String(to || "").trim().match(re);
+  const same = { date_from: from, date_to: to, changed: false };
+  if (!a || !b) return same;
+  const [, d1, m1, y1s] = a;
+  const [, d2, m2, y2s] = b;
+  const y1 = Number(y1s);
+  const y2 = Number(y2s);
+  const mk = (d: string, m: string, y: number) => Date.UTC(y, Number(m) - 1, Number(d));
+  const DAY = 864e5;
+  const span = (mk(d2, m2, y2) - mk(d1, m1, y1)) / DAY;
+  const cy = today.getFullYear();
+  // Spúšťač: obrátené poradie, nezmyselne dlhá akcia alebo preklep v roku
+  // (0206, 2202, 2062). Starý, ale správne zadaný rok (2023) sa nemení.
+  const absurd = (y: number) => y < 2000 || y > cy + 2;
+  if (span >= 0 && span <= 200 && !absurd(y1) && !absurd(y2)) return same;
+  const yearOk = (y: number) => y >= 2020 && y <= cy + 1;
+  const t = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
+  const years = [...new Set([y1 - 1, y1, y1 + 1, y2 - 1, y2, y2 + 1, cy - 1, cy, cy + 1])].filter(yearOk);
+  let best: { f: number; tt: number; score: number; dist: number } | null = null;
+  for (const f of years)
+    for (const tt of years) {
+      const s = (mk(d2, m2, tt) - mk(d1, m1, f)) / DAY;
+      if (s < 0 || s > 120) continue;
+      const score = Number(f !== y1) + Number(tt !== y2);
+      const lo = mk(d1, m1, f);
+      const hi = mk(d2, m2, tt);
+      const dist = t < lo ? lo - t : t > hi ? t - hi : 0;
+      if (!best || score < best.score || (score === best.score && dist < best.dist))
+        best = { f, tt, score, dist };
+    }
+  if (!best || best.score === 0) return same;
+  return {
+    date_from: `${pad2(d1)}.${pad2(m1)}.${best.f}`,
+    date_to: `${pad2(d2)}.${pad2(m2)}.${best.tt}`,
+    changed: true,
+  };
+}

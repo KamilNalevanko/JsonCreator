@@ -3,8 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import {
   normalizeNameKey,
   normalizePrice,
-  calculateUnitPrice,
-} from "../../../../lib/normalize";
+  calculateUnitPrice, repairDateRange } from "../../../../lib/normalize";
 
 interface AiItem {
   name: string;
@@ -141,8 +140,13 @@ export async function POST(req: Request) {
           resolvedUnit
         ),
         info: mergeField(item.note || "", db.info || ""),
-        date_from: mergeField(item.date_from || "", db.date_from || ""),
-        date_to: mergeField(item.date_to || "", db.date_to || ""),
+        // Poistka: obrátený/zlý rok (prelom rokov) sa opraví aj pri uložení.
+        ...(({ date_from, date_to }) => ({ date_from, date_to }))(
+          repairDateRange(
+            mergeField(item.date_from || "", db.date_from || ""),
+            mergeField(item.date_to || "", db.date_to || ""),
+          ),
+        ),
         autoscrap: true,
       };
     });

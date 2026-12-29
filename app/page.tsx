@@ -177,7 +177,8 @@ const normalizeAiExtractItem = (item: unknown): AiExtractItem => {
 
 // calculateUnitPrice + date/price canonicalization now live in lib/normalize.ts
 // (shared with the API routes — single source of truth).
-const normalizePrice = (value: string) => (value || "").replace(/\./g, ",").trim();
+// Ručne zadaná cena: „1.69 €" → „1,69" (mena by appke rozbila čítanie ceny).
+const normalizePrice = (value: string) => canonicalizePrice((value || "").replace(/\./g, ",").trim());
 
 const foldSpecialLatin = (s: string) =>
   (s || "")
@@ -1549,7 +1550,7 @@ export default function Home() {
         "Merná jednotka": item.unit || "",
         "Bežná cena za bal.": item.price_regular || "",
         "Bežná jednotková cena": calculateUnitPrice(item.price_regular || "", item.amount || "", item.unit || ""),
-        "Akciová cena": item.price_sale || "",
+        "Akciová cena": canonicalizePrice(item.price_sale || ""),
         "Akciová jednotková cena": calculateUnitPrice(item.price_sale || "", item.amount || "", item.unit || ""),
         "Doplnková Informácia": item.note || "",
         "Dátum akcie od": item.date_from || "",
@@ -1881,7 +1882,7 @@ export default function Home() {
           "Merná jednotka": item.unit || "",
           "Bežná cena za bal.": item.price_regular || "",
           "Bežná jednotková cena": calculateUnitPrice(item.price_regular || "", item.amount || "", item.unit || ""),
-          "Akciová cena": item.price_sale || "",
+          "Akciová cena": canonicalizePrice(item.price_sale || ""),
           "Akciová jednotková cena": calculateUnitPrice(item.price_sale || "", item.amount || "", item.unit || ""),
           "Doplnková Informácia": item.note || "",
           "Dátum akcie od": item.date_from || "",
@@ -3798,7 +3799,7 @@ export default function Home() {
                                 "Merná jednotka": item.unit || "",
                                 "Bežná cena za bal.": item.price_regular || "",
                                 "Bežná jednotková cena": "",
-                                "Akciová cena": item.price_sale || "",
+                                "Akciová cena": canonicalizePrice(item.price_sale || ""),
                                 "Akciová jednotková cena": calculateUnitPrice(item.price_sale || "", item.amount || "", item.unit || ""),
                                 "Doplnková Informácia": item.note || "",
                                 "Dátum akcie od": item.date_from || "",

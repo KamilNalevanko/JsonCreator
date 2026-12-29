@@ -134,4 +134,4 @@ console.table([row]);
 const missed = truth.filter((_, j) => !usedJ.has(j)).map((t) => `${t.name} ${t.price_sale}`);
 console.log(`Nenájdené (${missed.length}):\n  ` + missed.slice(0, 40).join("\n  "));
 fs.appendFileSync("scripts/bench-results.jsonl", JSON.stringify(row) + "\n");
-if (args.dump) fs.writeFileSync(args.dump, JSON.stringify({ row, items, missed }, null, 2));
+if (args.dump) fs.writeFileSync(args.dump, JSON.stringify({ row, items, missed, warnings: json.coverageWarnings || json.warnings || [] }, null, 2));

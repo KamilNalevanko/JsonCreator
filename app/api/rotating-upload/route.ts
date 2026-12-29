@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { refreshKeepUntil } from "../_lib/flyer-keep";
+import { repairDateRange } from "../../../lib/normalize";
 
 type IndexState = {
   next: number;
@@ -241,6 +242,20 @@ export async function POST(req: Request) {
         { ok: false, error: "Payload nie je platný JSON." },
         { status: 400 }
       );
+    }
+
+    // Prelom rokov: „28.12.2027 – 03.01.2027" by appka skryla ako budúci leták,
+    // „30.12.2026 – 02.01.2026" ako expirovaný → rok sa opraví pred uložením.
+    for (const p of iterateProducts(parsedPayload)) {
+      const prod = p as Record<string, unknown>;
+      const r = repairDateRange(
+        String(prod["Dátum akcie od"] ?? ""),
+        String(prod["Dátum akcie do"] ?? ""),
+      );
+      if (r.changed) {
+        prod["Dátum akcie od"] = r.date_from;
+        prod["Dátum akcie do"] = r.date_to;
+      }
     }
 
     // ŽIADNA validácia obsahu letáka — letáky sa nahrávajú aj DOPREDU a

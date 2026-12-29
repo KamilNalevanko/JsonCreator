@@ -13,6 +13,7 @@ import {
   normalizeSkDate,
   normalizePrice,
   capitalizeFirst,
+  repairDateRange,
 } from "../../../../lib/normalize";
 import hierarchyData from "../../../../assets/hierarchia.json";
 import skLabels from "../../../../assets/langs/sk.json";
@@ -172,23 +173,52 @@ function firstValidSkDate(
   return "";
 }
 
+// Všetky rozsahy platnosti v texte („platí/platia od [deň] D. M.[ YYYY] do
+// [deň] D. M. YYYY", aj „D. M. – D. M. YYYY" v hlavičke). Rok pri prvom dátume
+// je voliteľný (Tesco: „od 27. 12.2026 do 3. 1.2027" — predtým sa nenašlo).
+// Preskakujú sa dátumy z poznámok pod čiarou (prieskum, súťaž, respondenti),
+// ktoré s platnosťou akcie nesúvisia (Lidl: „prieskum … od 20. 10. do 25. 10.").
+const NOT_VALIDITY_CONTEXT =
+  /(prieskum|průzkum|respondent|realizovan|období|badani|ankiet|súťaž|soutěž|konkurs|losovani|žrebovani)/i;
+function findDateRanges(text: string): { date_from: string; date_to: string }[] {
+  const re =
+    /(?:plat(?:í|ia)\s+)?od\s+(?:\p{L}+\s+)?(\d{1,2})\.\s*(\d{1,2})\.?\s*(20\d{2})?\s+do\s+(?:\p{L}+\s+)?(\d{1,2})\.\s*(\d{1,2})\.?\s*(20\d{2})/giu;
+  const out: { date_from: string; date_to: string }[] = [];
+  for (const m of (text || "").matchAll(re)) {
+    const before = text.slice(Math.max(0, (m.index ?? 0) - 120), m.index ?? 0);
+    if (NOT_VALIDITY_CONTEXT.test(before)) continue;
+    const [, d1, m1, y1, d2, m2, y2] = m;
+    if (Number(m1) < 1 || Number(m1) > 12 || Number(m2) < 1 || Number(m2) > 12) continue;
+    // Bez roka pri „od" → rok z „do"; prelom rokov (28.12. – 3.1. 2027) opraví repairDateRange.
+    const r = repairDateRange(`${pad2(d1)}.${pad2(m1)}.${y1 || y2}`, `${pad2(d2)}.${pad2(m2)}.${y2}`);
+    out.push({ date_from: r.date_from, date_to: r.date_to });
+  }
+  return out;
+}
+
+// Najčastejší rozsah v texte (pri remíze ten skôr uvedený). Hlavička letáku
+// sa opakuje na mnohých stranách, kým kupóny/špeciálne ponuky (iný rozsah) len
+// raz — „prvý nájdený" preto pri Tescu bral kupónový rozsah 30.12.–5.1.
 function detectFlyerDateRange(
   text: string,
 ): { date_from: string; date_to: string } | null {
-  // Matches "…platí/platia od [deň] D. M. do [deň] D. M. YYYY"
-  // ("platí" = Billa, "platia" = Tesco "Ceny platia"; optional weekday word).
-  // FIRST match wins: the page/offer header sits ABOVE any repeated footer or
-  // legal line that restates the whole-flyer validity (and above narrower
-  // sub-offers), so the first hit is the authoritative range for this text.
-  const re =
-    /(?:plat(?:í|ia)\s+)?od\s+(?:\p{L}+\s+)?(\d{1,2})\.\s*(\d{1,2})\.?\s+do\s+(?:\p{L}+\s+)?(\d{1,2})\.\s*(\d{1,2})\.?\s*(20\d{2})/iu;
-  const m = text.match(re);
-  if (!m) return null;
-  const [, d1, m1, d2, m2, year] = m;
-  return {
-    date_from: `${pad2(d1)}.${pad2(m1)}.${year}`,
-    date_to: `${pad2(d2)}.${pad2(m2)}.${year}`,
-  };
+  const all = findDateRanges(text);
+  if (!all.length) return null;
+  const count = new Map<string, number>();
+  for (const r of all) {
+    const k = `${r.date_from}|${r.date_to}`;
+    count.set(k, (count.get(k) || 0) + 1);
+  }
+  let best = all[0];
+  let bestN = 0;
+  for (const r of all) {
+    const n = count.get(`${r.date_from}|${r.date_to}`) || 0;
+    if (n > bestN) {
+      best = r;
+      bestN = n;
+    }
+  }
+  return best;
 }
 
 function cleanProductName(name: string, retailerHints: string[]): string {
@@ -1881,9 +1911,14 @@ CRITICAL: never invent products and never output a variant that is not printed (
     }
 
     // Prefer dates read from PDF text layer when available. This fixes common vision mistakes with years.
-    if (detectedDateRange) {
-      meta.date_from = detectedDateRange.date_from;
-      meta.date_to = detectedDateRange.date_to;
+    // Platnosť celého letáku = najčastejší rozsah zo VŠETKÝCH strán (nie len
+    // z prvých troch — tam býva kupónová/špeciálna ponuka s iným rozsahom).
+    const wholeFlyerRange =
+      detectFlyerDateRange(pageImages.map((pg) => pg.fullTextData || pg.textData || "").join(" \n ")) ||
+      detectedDateRange;
+    if (wholeFlyerRange) {
+      meta.date_from = wholeFlyerRange.date_from;
+      meta.date_to = wholeFlyerRange.date_to;
     }
     // Canonicalize the global meta so any AI-provided fallback date is consistent too.
     meta.date_from = normalizeSkDate(meta.date_from);
@@ -1898,7 +1933,7 @@ CRITICAL: never invent products and never output a variant that is not printed (
       { date_from: string; date_to: string }
     >();
     for (const pg of pageImages) {
-      const r = detectFlyerDateRange(pg.textData);
+      const r = detectFlyerDateRange(pg.fullTextData || pg.textData);
       if (r) pageDateRanges.set(pg.pageNum, r);
     }
 
@@ -2022,6 +2057,11 @@ CRITICAL: never invent products and never output a variant that is not printed (
       const productRange = extractOfferDateRange(item.note || "");
       const pageRange =
         item.page != null ? pageDateRanges.get(item.page) : undefined;
+      // Prelom rokov: „od 28.12. do 3.1. 2027" → od 28.12.2026 (nie 2027).
+      const dates = repairDateRange(
+        firstValidSkDate(item.date_from, productRange?.date_from, pageRange?.date_from, meta.date_from),
+        firstValidSkDate(item.date_to, productRange?.date_to, pageRange?.date_to, meta.date_to),
+      );
 
       return {
         name: capitalizeFirst(moved.name),
@@ -2032,18 +2072,8 @@ CRITICAL: never invent products and never output a variant that is not printed (
         // the sale price. The field stays in the shape for editor/DB compatibility.
         price_regular: "",
         note: moved.note,
-        date_from: firstValidSkDate(
-          item.date_from,
-          productRange?.date_from,
-          pageRange?.date_from,
-          meta.date_from,
-        ),
-        date_to: firstValidSkDate(
-          item.date_to,
-          productRange?.date_to,
-          pageRange?.date_to,
-          meta.date_to,
-        ),
+        date_from: dates.date_from,
+        date_to: dates.date_to,
         page: item.page ?? null,
         // Akcia len s kartou / kupónom — AI to označí, text v poznámke
         // (napr. „s Lidl Plus") to doistí. Editor to dá skontrolovať.
