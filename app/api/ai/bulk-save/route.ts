@@ -90,9 +90,36 @@ export async function POST(req: Request) {
       allShopRowsList.map((row) => [row.name_key as string, row])
     );
 
+    // Voľná zhoda: názov, ktorý sa líši len pomlčkou/apostrofom/medzerami
+    // („XL puding – granátové jablko" vs „XL puding - granátové jablko"),
+    // je TEN ISTÝ produkt → aktualizuje sa existujúci riadok namiesto
+    // vytvorenia duplicity. Kľúč z DB (name_key) sa zachová (strážny pes).
+    const looseKey = (v: string) =>
+      normalizeNameKey(v).replace(/[^\p{L}\p{N}%]+/gu, " ").trim();
+    const missing = validItems.filter((it) => !existingMap.has(normalizeNameKey(it.name)));
+    const looseMap = new Map<string, Record<string, string>>();
+    if (missing.length) {
+      for (let off = 0; off < 30000; off += 1000) {
+        const { data: page } = await supabase
+          .from("master_products_v2")
+          .select("name_key,name,category,subcategory,placement,amount,unit,price_regular,price_regular_unit,price_sale,price_sale_unit,info,date_from,date_to")
+          .eq("country", country)
+          .eq("shop", shop)
+          .range(off, off + 999);
+        if (!page?.length) break;
+        for (const row of page) {
+          const k = looseKey(String(row.name || row.name_key || ""));
+          if (k && !looseMap.has(k)) looseMap.set(k, row as Record<string, string>);
+        }
+        if (page.length < 1000) break;
+      }
+    }
+
     const records = validItems.map((item) => {
-      const nameKey = normalizeNameKey(item.name);
-      const existing = existingMap.get(nameKey);
+      const exactKey = normalizeNameKey(item.name);
+      const loose = existingMap.has(exactKey) ? undefined : looseMap.get(looseKey(item.name));
+      const nameKey = loose ? String(loose.name_key) : exactKey;
+      const existing = existingMap.get(nameKey) || loose;
       const db = existing || {} as Record<string, string>;
 
       // Pre existujúce záznamy: zachovaj name/category/subcategory/placement z DB

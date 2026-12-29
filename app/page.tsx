@@ -530,6 +530,10 @@ export default function Home() {
   // číslo, ktoré by zákazníka stresovalo.
   const aiUploadableCount = aiExtracted.length;
 
+  // „Len na kontrolu": skryje riadky bez akéhokoľvek upozornenia, aby zákazník
+  // nemusel prechádzať celý leták (300+ produktov) — len to, čo treba overiť.
+  const [aiOnlyFlagged, setAiOnlyFlagged] = useState(false);
+
   // ── BLOKUJÚCA kontrola cien ────────────────────────────────────────────────
   // Celá mobilná appka stojí na jednotkovej cene (porovnávanie obchodov), takže
   // produkt bez nej je nepoužiteľný. A cena 0,01 € je takmer vždy preklik alebo
@@ -572,6 +576,16 @@ export default function Home() {
     });
     return map;
   }, [aiExtracted]);
+
+  // Riadok, ktorý treba pozrieť (pre prepínač „Len na kontrolu").
+  const aiRowFlagged = (it: AiExtractItem, i: number): boolean =>
+    aiPriceIssues.has(i) ||
+    aiDupRows.has(i) ||
+    aiUnplacedRows.has(i) ||
+    aiInvalidDates.has(i) ||
+    Boolean(it.checkIssue) ||
+    Boolean(it.historyPlacementKey && it.historyPlacementKey !== it.placementKey) ||
+    /prepočítané|přepočteno|przeliczone/i.test(it.note || "");
 
   const validateAiPricesForUpload = (): boolean => {
     if (aiPriceIssues.size === 0) return true;
@@ -3366,12 +3380,21 @@ export default function Home() {
                     <input type="date" className="rounded-md border border-black/15 bg-[var(--surface)] px-2 py-1 text-xs text-[color:var(--ink)]" value={skToIso(bulkDateTo)} onChange={e => setBulkDateTo(isoToSk(e.target.value))} />
                   </label>
                   <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => applyBulkDates()} disabled={!bulkDateFrom && !bulkDateTo} className="rounded-md bg-black px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-black/75 disabled:opacity-40">{t("ai_apply_whole") ?? "Použiť na celý leták"}</button>
+                  <button
+                    type="button"
+                    onClick={() => setAiOnlyFlagged((v) => !v)}
+                    title="Zobrazí len produkty s upozornením (cena, duplicita, zaradenie, dátum, prepočet akcie, kontrola AI). Ostatné sú skryté, nie zmazané — nahrajú sa všetky."
+                    className={`ml-auto rounded-full px-3 py-1 text-[11px] font-semibold transition ${aiOnlyFlagged ? "bg-violet-600 text-white" : "border border-violet-400 text-violet-700 hover:bg-violet-50"}`}
+                  >
+                    👁 {aiOnlyFlagged ? "Zobraziť všetko" : `Len na kontrolu (${aiExtracted.filter((it, i) => aiRowFlagged(it, i)).length})`}
+                  </button>
                 </div>
               ) : null}
 
               {aiExtracted.length > 0 ? (
                 <div className="mt-3 grid max-h-[580px] gap-2 overflow-y-auto rounded-xl bg-black/[0.03] p-2">
                   {aiExtracted.map((item, idx) => {
+                      if (aiOnlyFlagged && !aiRowFlagged(item, idx)) return null;
                       const showPageDivider = item.page != null && item.page !== aiExtracted[idx - 1]?.page;
                       const upd = (field: keyof AiExtractItem, value: string) =>
                         setAiExtracted(prev => prev.map((it, i) => i === idx ? { ...it, [field]: value } : it));

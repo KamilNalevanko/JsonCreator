@@ -37,6 +37,8 @@ interface Product {
   date_to?: string;
   requires_card?: boolean;
   requires_coupon?: boolean;
+  /** Akcia „N+M zadarmo" / „2. za polovicu", keď je vytlačená cena za 1 ks pred akciou. */
+  multibuy?: string;
 }
 
 // Jednoznačné frázy „len s kartou / aplikáciou" (SK/CZ/PL) — rovnaké ako
@@ -221,7 +223,11 @@ function detectFlyerDateRange(
   return best;
 }
 
-function cleanProductName(name: string, retailerHints: string[]): string {
+function cleanProductName(
+  name: string,
+  retailerHints: string[],
+  ownBrands: string[] = [],
+): string {
   let cleaned = (name || "").replace(/\s+/g, " ").trim();
   if (!cleaned) return "";
 
@@ -247,7 +253,10 @@ function cleanProductName(name: string, retailerHints: string[]): string {
     .map((v) => v.replace(/[-_]+/g, " ").trim())
     .filter(Boolean);
 
+  const own = new Set(ownBrands.map((b) => b.toLowerCase()));
   for (const word of retailerWords) {
+    // „Tesco smotana" v Tescu = vlastná značka → nechať (zákazník ju dopisoval ručne).
+    if (own.has(word.toLowerCase())) continue;
     const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     cleaned = cleaned.replace(new RegExp(`^${escaped}\\s+`, "i"), "").trim();
   }
@@ -263,6 +272,52 @@ function cleanProductName(name: string, retailerHints: string[]): string {
     .trim();
 
   return cleaned;
+}
+
+// „2+1 zadarmo" s vytlačenou cenou za 1 ks pred akciou → skutočná cena za kus
+// (2 platené z 3 = cena × 2/3); „2x50%" (druhý za polovicu) = cena × 0,75.
+// Zákazník to inak prepočítaval ručne (hlavne poľské letáky).
+function applyMultibuy(
+  price: string,
+  multibuy: unknown,
+  lang: string = "sk",
+): { price: string; note: string } {
+  const mb = String(multibuy || "").trim().toLowerCase().replace(/\s+/g, "");
+  const n = Number(String(price).replace(",", "."));
+  if (!mb || !Number.isFinite(n) || n <= 0) return { price, note: "" };
+  let factor = 0;
+  let total = 0;
+  const m = mb.match(/^(\d+)\+(\d+)$/);
+  if (m) {
+    const paid = Number(m[1]);
+    const free = Number(m[2]);
+    if (paid >= 1 && free >= 1 && paid + free <= 12) {
+      factor = paid / (paid + free);
+      total = paid + free;
+    }
+  } else {
+    // Druhý kus za X alebo za -P % → priemer za kus pri kúpe 2 (tak to počíta zákazník:
+    // Aldi Boczek 6,99 + 1,39 → 4,19).
+    const sec = mb.match(/^(?:2nd|2x):?(-?)(\d+(?:[.,]\d+)?)(%?)$/);
+    if (sec) {
+      const v = Number(sec[2].replace(",", "."));
+      const second = sec[3] === "%" || sec[1] === "-" ? n * (1 - v / 100) : v;
+      if (second >= 0 && second < n) {
+        factor = (n + second) / 2 / n;
+        total = 2;
+      }
+    }
+  }
+  if (!factor) return { price, note: "" };
+  const eff = (Math.round(n * factor * 100) / 100).toFixed(2).replace(".", ",");
+  const label = mb.startsWith("2nd") || mb.startsWith("2x") ? `2. ks za ${mb.replace(/^(2nd|2x):?/, "")}` : mb;
+  const note =
+    lang === "pl"
+      ? `cena za 1 szt. przy zakupie ${total} szt. (${label}, przeliczone z ${price})`
+      : lang === "cz"
+      ? `cena za 1 ks při koupi ${total} ks (${label}, přepočteno z ${price})`
+      : `cena za 1 ks pri kúpe ${total} ks (${label}, prepočítané z ${price})`;
+  return { price: eff, note };
 }
 
 function appendNote(note: string, extra: string): string {
@@ -407,7 +462,7 @@ function normalizeExtractedAmountUnitNote(
   amount = amount
     .replace(/^([\d.,]+)(kg|dkg|dag|hg|mg|g|ml|cl|dl|l|ks)\.?$/i, "$1")
     .replace(
-      /\s+(kg|dkg|dag|hg|mg|g|ml|cl|dl|l|ks|kus(?:y|ov)?|pcs?|zv[äa]zok|svaz[eo]k|p[ęe]czek)\.?\s*$/i,
+      /\s+(kg|dkg|dag|hg|mg|g|ml|cl|dl|l|ks|kus(?:y|ov)?|pcs?|szt|sztuk[ia]?|opak|zv[äa]zok|svaz[eo]k|p[ęe]czek)\.?\s*$/i,
       "",
     )
     .trim();
@@ -433,6 +488,9 @@ function normalizeExtractedAmountUnitNote(
     .replace(/^kus$/i, "ks")
     .replace(/^piece$/i, "ks")
     .replace(/^pcs?$/i, "ks")
+    // Poľské letáky (Stokrotka, Dino…): „szt." = kus, „opak." = balenie.
+    .replace(/^szt\.?$|^sztuk[ia]?$|^opak\.?$|^op\.?$/i, "ks")
+    .replace(/^ks\.$/i, "ks")
     .replace(/^svazok$/i, "zväzok")
     .replace(/^zvazok$/i, "zväzok")
     .replace(/^svazek$/i, "zväzok")
@@ -441,6 +499,21 @@ function normalizeExtractedAmountUnitNote(
     .replace(/^bunch$/i, "zväzok");
 
   if (unit === "null" || unit === "none" || unit === "undefined") unit = "";
+
+  // dag/dkg/cl/dl → g/ml (poľské „dag", české „dkg").
+  const num = (v: string) => Number(v.replace(",", "."));
+  const fmt = (n: number) => String(Math.round(n * 1000) / 1000).replace(".", ",");
+  if (/^\d+([.,]\d+)?$/.test(amount)) {
+    const n = num(amount);
+    if (unit === "dag" || unit === "dkg") { amount = fmt(n * 10); unit = "g"; }
+    else if (unit === "cl") { amount = fmt(n * 10); unit = "ml"; }
+    else if (unit === "dl") { amount = fmt(n * 100); unit = "ml"; }
+    // Zjavne prehodená jednotka: „100 kg" saláma za 0,99 → 100 g; „0,5 g" → 0,5 kg.
+    else if (unit === "kg" && n >= 50) unit = "g";
+    else if (unit === "l" && n >= 50) unit = "ml";
+    else if (unit === "g" && n > 0 && n < 1) unit = "kg";
+    else if (unit === "ml" && n > 0 && n < 1) unit = "l";
+  }
 
   const allowedUnits = ["g", "kg", "ml", "l", "ks", "zväzok", ""];
   if (!allowedUnits.includes(unit)) {
@@ -1001,7 +1074,7 @@ export async function POST(req: Request) {
 
     const PRODUCT_SCHEMA = `{
   "meta": { "date_from": "DD.MM.YYYY or null", "date_to": "DD.MM.YYYY or null" },
-  "products": [{ "name": "Brand + product when brand is readable, e.g. Lindt Lindor pralinky", "amount": "...", "unit": "g/kg/ml/l/ks/zväzok/null", "price_sale": "...", "note": "...", "page": N, "placementKey": "...", "food": true, "date_from": "DD.MM.YYYY or empty", "date_to": "DD.MM.YYYY or empty", "requires_card": false, "requires_coupon": false }]
+  "products": [{ "name": "Brand + product when brand is readable, e.g. Lindt Lindor pralinky", "amount": "...", "unit": "g/kg/ml/l/ks/zväzok/null", "price_sale": "...", "note": "...", "page": N, "placementKey": "...", "food": true, "date_from": "DD.MM.YYYY or empty", "date_to": "DD.MM.YYYY or empty", "requires_card": false, "requires_coupon": false, "multibuy": "" }]
 }`;
 
     // Build placement lookup + translated list for AI
@@ -1085,13 +1158,22 @@ export async function POST(req: Request) {
 
         // 1) Filtered by country + shop — no row limit (shop DB can have 1000+ products)
         if (queryCountry && queryShop) {
-          const { data: shopRows } = await supabaseDb
-            .from("master_products_v2")
-            .select("name, placement")
-            .eq("country", queryCountry)
-            .eq("shop", queryShop)
-            .not("placement", "eq", "");
-          if (shopRows) {
+          // Supabase vráti najviac 1000 riadkov naraz → po stranách (obchod má aj 6000+).
+          const shopRows: { name: string; placement: string }[] = [];
+          for (let off = 0; off < 20000; off += 1000) {
+            const { data: page } = await supabaseDb
+              .from("master_products_v2")
+              .select("name, placement")
+              .eq("country", queryCountry)
+              .eq("shop", queryShop)
+              .not("placement", "eq", "")
+              .order("date_to", { ascending: false })
+              .range(off, off + 999);
+            if (!page?.length) break;
+            shopRows.push(...page);
+            if (page.length < 1000) break;
+          }
+          if (shopRows.length) {
             pairs = dedup(shopRows);
             for (const r of shopRows) {
               if (r.name) shopKnownNames.push(r.name);
@@ -1188,25 +1270,38 @@ export async function POST(req: Request) {
         "Italiamo",
         "Cien",
       ],
-      billa: ["Clever", "BILLA", "Vegavita"],
-      "tesco-hypermarket": ["Tesco", "Tesco Finest"],
-      "coop-jednota": ["Coop", "Dobré z našej dediny"],
-      peny: ["Boni", "San Fabio", "Penny"],
-      globus: ["Globus", "Korrekt"],
-      "albert-hypermarket": ["Albert", "Albert Excellent", "Albert Bio"],
+      billa: ["Clever", "Billa", "Billa Bio", "Billa Premium", "Vegavita"],
+      tesco: ["Tesco", "Tesco Finest", "Tesco Organic", "Tesco Plant Chef"],
+      coop: ["Coop", "Coop Jednota", "Dobré z našej dediny", "Tempo"],
+      peny: ["Penny", "Boni", "San Fabio", "Penny Ready"],
+      penny: ["Penny", "Boni", "San Fabio", "Penny Ready"],
+      globus: ["Globus", "Korrekt", "Globus Quality"],
+      albert: ["Albert", "Albert Excellent", "Albert Bio", "Albert Quality"],
       aldi: ["Milsani", "Almare", "Gut Bio"],
       biedronka: ["Biedronka", "Go Active", "Dada"],
-      "auchan-hypermarket": ["Auchan", "Pewex"],
-      carrefour: ["Carrefour", "Carrefour Bio"],
+      auchan: ["Auchan", "Pewex"],
+      carrefour: ["Carrefour", "Carrefour Bio", "Carrefour Classic"],
+      stokrotka: ["Stokrotka"],
+      fresh: ["Fresh"],
     };
     const resolvedShopKey = (detectedShop || formShop || "").toLowerCase();
-    const shopOwnBrands = PRIVATE_LABELS[resolvedShopKey] || [];
+    // „tesco-supermarket", „albert-hypermarket", „billa-velka" → rodina obchodu.
+    const shopOwnBrands =
+      PRIVATE_LABELS[resolvedShopKey] ||
+      PRIVATE_LABELS[resolvedShopKey.split("-")[0]] ||
+      [];
+    // Obchody, ktorých vlastná značka nesie priamo názov obchodu („Tesco smotana",
+    // „Albert mléko", „Billa…") — názov obchodu na obale je tu ZNAČKA, nie reklama.
+    const storeNameBrand = shopOwnBrands.find(
+      (b) => b.toLowerCase() === resolvedShopKey.split("-")[0],
+    );
     const privateLabelHint =
       shopOwnBrands.length > 0
         ? `\n\nRETAILER PRIVATE LABELS (own brands of this shop): ${shopOwnBrands.join(", ")}.
 - Use one of these own brands when you can clearly see its own-brand logo on THIS product — printed ON the package itself OR as a badge beside its title. Kaufland's "K-Classic" logo = a RED square containing a white "K" with the white word "CLASSIC"; whenever you see that red-K + white-"CLASSIC" logo on a product, its brand is "K-Classic" → put "K-Classic" at the START of the name. Read the actual logo; do not infer it just because a product looks generic. If a DIFFERENT manufacturer brand is printed on the pack (e.g. "Vegeta", "Haribo", "Lindt"), that brand wins — use it instead of the store own brand.
 - The badge must belong to THIS product. Do NOT carry a badge or brand over from a neighbouring offer tile (tiles are packed close together). Country-of-origin flags/coats-of-arms ("made in"), quality seals, award medals, eco/bio/vegan logos, and the plain store name ("Kaufland", "Lidl") are NOT product brands.
-- If the product shows no clearly readable brand AND no own-brand badge of its own (e.g. packaging shows only a generic product type like "VLOČKY"), leave the brand EMPTY. An empty brand is better than a guessed one.`
+- If the product shows no clearly readable brand AND no own-brand badge of its own (e.g. packaging shows only a generic product type like "VLOČKY"), leave the brand EMPTY. An empty brand is better than a guessed one.${storeNameBrand ? `
+- IMPORTANT for this shop: "${storeNameBrand}" is ALSO a product brand. When the pack or the tile title shows "${storeNameBrand}" (e.g. "${storeNameBrand} smotana na varenie", "${storeNameBrand} Finest…"), the name MUST start with "${storeNameBrand}" — never drop it. Only the page header / store logo in the corner is not a brand.` : ""}`
         : "";
 
     const PRODUCT_RULES = `You extract supermarket flyer products. country="${country}", language="${targetLanguageName}". Return ONLY valid JSON in the schema.
@@ -1233,6 +1328,9 @@ PRICES:
 - IGNORE every other number around the offer: crossed-out old prices, "BĚŽNÁ CENA", per-kg/per-l comparison prices, percentages. Do not output them anywhere.
 - Many flyers (especially Czech ones, prices in Kč) print the decimal part as SMALL RAISED digits after a big number (e.g. big "129" with a small "90" = 129,90). Read such a pair as ONE price with a decimal comma — never as two prices, never as "12990", and never guess missing decimals. In the TEXT LAYER such prices appear GLUED: "13990" means 139,90 and "5990" means 59,90 (the last two digits are the decimals).
 - The same applies to EURO flyers (Slovakia): a big "1" with small raised "49" = 1,49 — NEVER 149 or 149,00. Grocery prices in € are almost always below 30; a result like 149,00 / 249,00 for a chocolate or snack means you glued the raised cents — fix it.
+- NEVER use as "price_sale" the small reference prices printed at the END of the product description or next to a "▼" mark: "Nejnižší cena za posledních 30 dní", "najnižšia cena za posledných 30 dní", "Najniższa cena z 30 dni", "naposledy", "předchozí / původní cena", "poprzednia cena", "cena przed obniżką", "BEZ APLIKACE" / "bez karty" price (when an app/card price is the big one). Penny and Albert print such a number as the last line under the description (e.g. "• vybrané druhy • ▼ 149,90 Kč") — it is NOT the offer price. "price_sale" is the BIG number in the highlighted price tag of the tile.
+- MULTI-BUY ("2+1 zdarma", "1+1 zadarmo", "2+1 GRATIS", "3 za 2", "kup 2 zapłać za 1", "druhý za polovicu", "drugi produkt -50%", "2. kus -50 %"): if the big printed price is the normal price of ONE piece (the flyer does NOT print an already recalculated per-piece price), put that printed single price into "price_sale" and set "multibuy": "N+M" (N paid + M free, e.g. "2+1", "1+1", "6+2"; "3 za 2" = "2+1").
+- SECOND-PIECE deals ("-80% NA CO DRUGI PRODUKT", "cena za co drugą szt.", "druhý kus za 1,39", "2. ks -50 %"): put the REGULAR single price ("cena regularna /szt.", "bežná cena") into "price_sale" and set "multibuy": "2nd:<price of the second piece>" (e.g. regular 6,99 and "1,39 cena za co drugą szt." → price_sale "6,99", multibuy "2nd:1,39"). If only the percentage is printed, use "2nd:-50%". If the flyer already prints the effective per-piece price under the deal (e.g. "cena za 1 ks pri kúpe 2 ks", "1,55 € za 1 ks pri kúpe 2"), use that price and leave "multibuy" "". Otherwise "multibuy" is "".
 - Write "price_sale" as a plain number with a decimal comma (e.g. "1,49"), WITHOUT a currency sign (no €, Kč, zł).
 - Copy the price EXACTLY as printed on that offer. If you cannot clearly read it, leave it "" — an empty price is better than an estimated one. Never invent prices.
 
@@ -2046,7 +2144,7 @@ CRITICAL: never invent products and never output a variant that is not printed (
         item.unit,
         item.note,
       );
-      const cleanedBaseName = cleanProductName(item.name || "", retailerHints);
+      const cleanedBaseName = cleanProductName(item.name || "", retailerHints, shopOwnBrands);
       const moved = moveNameDetailsToNote(cleanedBaseName, normalized.note);
 
       const parent = pk ? placementLookup[pk] : undefined;
@@ -2067,11 +2165,13 @@ CRITICAL: never invent products and never output a variant that is not printed (
         name: capitalizeFirst(moved.name),
         amount: normalized.amount,
         unit: normalized.unit,
-        price_sale: normalizePrice(item.price_sale),
+        price_sale: applyMultibuy(normalizePrice(item.price_sale), item.multibuy).price,
         // Regular (crossed-out) price is no longer extracted — the AI only reads
         // the sale price. The field stays in the shape for editor/DB compatibility.
         price_regular: "",
-        note: moved.note,
+        note: applyMultibuy(normalizePrice(item.price_sale), item.multibuy).note
+          ? appendNote(moved.note, applyMultibuy(normalizePrice(item.price_sale), item.multibuy, lang).note)
+          : moved.note,
         date_from: dates.date_from,
         date_to: dates.date_to,
         page: item.page ?? null,
@@ -2473,6 +2573,31 @@ ${PLACEMENTS_PROMPT}`;
           `[brand] Removed ${brandStripped} hallucinated own-brand prefix(es) using DB`,
         );
       }
+
+      // Opačný smer: AI vlastnú značku vynechala („Smotana na varenie"), no
+      // zákazník ten istý produkt v tomto obchode VŽDY ukladal so značkou
+      // („Tesco smotana na varenie") → značku doplniť. Len pri jednoznačnej
+      // zhode (všetky výskyty v DB s tou istou značkou, žiadny bez nej).
+      const brandVotes = new Map<string, Set<string>>();
+      for (const nm of shopKnownNames) {
+        if (coreTokens(nm).length < 2) continue;
+        const key = coreKey(nm);
+        if (!key) continue;
+        if (!brandVotes.has(key)) brandVotes.set(key, new Set());
+        brandVotes.get(key)!.add(detectBrand(nm) || "");
+      }
+      let brandAdded = 0;
+      for (const item of items) {
+        if (detectBrand(item.name)) continue;
+        if (coreTokens(item.name).length < 2) continue;
+        const votes = brandVotes.get(coreKey(item.name));
+        if (!votes || votes.size !== 1) continue;
+        const [brand] = [...votes];
+        if (!brand) continue;
+        item.name = `${brand} ${item.name}`;
+        brandAdded++;
+      }
+      if (brandAdded > 0) console.log(`[brand] Doplnená vlastná značka podľa DB: ${brandAdded}×`);
     }
 
     // Non-food filtering is handled above by the AI "food" flag (food=false),
