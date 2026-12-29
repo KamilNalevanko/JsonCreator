@@ -80,6 +80,7 @@ const form = new FormData();
 form.append("file", new Blob([pdfBytes], { type: "application/pdf" }), "test.pdf");
 form.append("country", args.country || "sk");
 form.append("shop", args.shop);
+if (args.model) form.append("model", args.model); // len s ALLOW_MODEL_OVERRIDE=1
 const t0 = Date.now();
 const res = await fetch(`${url}/api/ai/parse-flyer`, { method: "POST", body: form });
 const json = await res.json();
@@ -114,6 +115,7 @@ const matched = usedJ.size;
 const row = {
   at: new Date().toISOString(),
   label: args.label || "",
+  model: args.model || "",
   pdf: args.pdf.split(/[\\/]/).pop(),
   pages: `${first}-${last}`,
   secs,

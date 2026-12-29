@@ -443,6 +443,11 @@ async function runPool<T, R>(
   return out;
 }
 
+// Predvolený model (gpt-4.1-mini OpenAI vypína 14.1.2027). Porovnanie
+// 12/2026 na letákoch Billa/Kaufland/Lidl/Biedronka: gpt-6-luna s "low" je
+// presnejší na ceny a ~5× lacnejší — viď scripts/bench-results.jsonl.
+const DEFAULT_AI_MODEL = "gpt-6-luna";
+
 // GPT-5 / o-series reasoning models only accept the default temperature (1) and
 // reject the max_tokens param the Supabase proxy forwards — omit both for them.
 // Classic models (gpt-4.1-mini, gpt-4o-mini…) keep temperature 0 + a token cap.
@@ -450,6 +455,18 @@ function modelTuning(
   model: string,
   maxCompletionTokens: number,
 ): Record<string, unknown> {
+  // gpt-6 / gpt-5.x: len predvolená temperature. Krátke uvažovanie ("low")
+  // vyšlo v porovnaní 12/2026 najpresnejšie na ceny pri nízkej cene.
+  // Úroveň sa dá zvoliť príponou "model@low" (len na porovnávanie modelov)
+  // alebo cez OPENAI_REASONING_EFFORT.
+  const [base, suffix] = model.trim().split("@");
+  if (/^(gpt-6|gpt-5\.\d)/i.test(base)) {
+    const effort = (suffix || process.env.OPENAI_REASONING_EFFORT || "low").trim();
+    return {
+      max_completion_tokens: effort === "none" ? maxCompletionTokens : maxCompletionTokens * 3,
+      reasoning_effort: effort,
+    };
+  }
   if (/^(gpt-5|o\d)/i.test(model.trim()))
     return { max_completion_tokens: maxCompletionTokens * 2, reasoning_effort: "minimal" };
   return { temperature: 0, max_completion_tokens: maxCompletionTokens };
@@ -468,6 +485,9 @@ type ChatCompletionResponse = {
 async function createOpenAIChatCompletion(
   payload: Record<string, unknown>,
 ): Promise<ChatCompletionResponse> {
+  // "gpt-6-luna@low" → OpenAI dostane len názov modelu (úroveň už je v payloade).
+  if (typeof payload.model === "string" && payload.model.includes("@"))
+    payload = { ...payload, model: payload.model.split("@")[0] };
   // Gemini ide priamo cez OpenAI-kompatibilné rozhranie Googlu (kľúč len v
   // .env.local ako GEMINI_API_KEY) — mimo OpenAI kreditu a Supabase funkcie.
   if (/^gemini/i.test(String(payload.model || ""))) {
@@ -1098,6 +1118,8 @@ PRICES:
 - Extract ONLY "price_sale" = the main final customer price of the offer (card/coupon/app price only if it is the prominent advertised one; then mention the condition in note, e.g. "s aplikací").
 - IGNORE every other number around the offer: crossed-out old prices, "BĚŽNÁ CENA", per-kg/per-l comparison prices, percentages. Do not output them anywhere.
 - Many flyers (especially Czech ones, prices in Kč) print the decimal part as SMALL RAISED digits after a big number (e.g. big "129" with a small "90" = 129,90). Read such a pair as ONE price with a decimal comma — never as two prices, never as "12990", and never guess missing decimals. In the TEXT LAYER such prices appear GLUED: "13990" means 139,90 and "5990" means 59,90 (the last two digits are the decimals).
+- The same applies to EURO flyers (Slovakia): a big "1" with small raised "49" = 1,49 — NEVER 149 or 149,00. Grocery prices in € are almost always below 30; a result like 149,00 / 249,00 for a chocolate or snack means you glued the raised cents — fix it.
+- Write "price_sale" as a plain number with a decimal comma (e.g. "1,49"), WITHOUT a currency sign (no €, Kč, zł).
 - Copy the price EXACTLY as printed on that offer. If you cannot clearly read it, leave it "" — an empty price is better than an estimated one. Never invent prices.
 
 CARD / COUPON (per product) — the app shows a badge and offers the shopper's loyalty card, so mark these carefully:
@@ -1283,7 +1305,7 @@ Use ONLY the key before ":". Dates may be null. "page" must match the page marke
               );
 
               const visionModel = (
-                modelOverride || process.env.OPENAI_VISION_MODEL || "gpt-4.1-mini"
+                modelOverride || process.env.OPENAI_VISION_MODEL || DEFAULT_AI_MODEL
               ).trim();
               const response = await createOpenAIChatCompletion({
                 model: visionModel,
@@ -1640,7 +1662,7 @@ Use ONLY the key before ":". Dates may be null. "page" must match the page marke
         try {
           const parsed = await callWithRetry(async () => {
             const coverageModel = (
-              modelOverride || process.env.OPENAI_VISION_MODEL || "gpt-4.1-mini"
+              modelOverride || process.env.OPENAI_VISION_MODEL || DEFAULT_AI_MODEL
             ).trim();
             const response = await createOpenAIChatCompletion({
               model: coverageModel,
@@ -2088,7 +2110,7 @@ ${PLACEMENTS_PROMPT}`;
         modelOverride ||
         process.env.OPENAI_CLASSIFY_MODEL ||
         process.env.OPENAI_VISION_MODEL ||
-        "gpt-4.1-mini"
+        DEFAULT_AI_MODEL
       ).trim();
       const CLASSIFY_CHUNK = Number(process.env.CLASSIFY_CHUNK_SIZE || 60);
 
@@ -2357,9 +2379,10 @@ ${PLACEMENTS_PROMPT}`;
     const totalTokens =
       tokenStats.totalPromptTokens + tokenStats.totalCompletionTokens;
     // Približné cenníky ($ za 1M tokenov: vstup, vstup z cache, výstup).
-    // Pri neznámom modeli sa ráta ako gpt-4.1-mini.
+    // Pri neznámom modeli sa ráta ako predvolený model.
     const PRICES: Record<string, [number, number, number]> = {
       "gpt-4.1-mini": [0.4, 0.1, 1.6],
+      "gpt-6-luna": [0.1, 0.01, 0.5],
       "gpt-4.1-nano": [0.1, 0.025, 0.4],
       "gpt-5-mini": [0.25, 0.025, 2.0],
       "gpt-5-nano": [0.05, 0.005, 0.4],
@@ -2367,9 +2390,9 @@ ${PLACEMENTS_PROMPT}`;
       "gemini-2.5-flash": [0.3, 0.075, 2.5],
     };
     const usedModel = (
-      modelOverride || process.env.OPENAI_VISION_MODEL || "gpt-4.1-mini"
+      modelOverride || process.env.OPENAI_VISION_MODEL || DEFAULT_AI_MODEL
     ).trim();
-    const [pIn, pCached, pOut] = PRICES[usedModel] || PRICES["gpt-4.1-mini"];
+    const [pIn, pCached, pOut] = PRICES[usedModel.split("@")[0]] || PRICES[DEFAULT_AI_MODEL];
     const estimateCost = (
       promptTokens: number,
       cachedTokens: number,

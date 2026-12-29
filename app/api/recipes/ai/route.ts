@@ -47,7 +47,12 @@ async function chat(system: string, user: string): Promise<Record<string, unknow
   const anon = process.env.SUPABASE_SERVICE_ROLE_KEY;
   const fn = process.env.SUPABASE_OPENAI_FUNCTION || "openai-chat-completion";
   if (!supabaseUrl || !anon) throw new Error("Chýba Supabase URL / service role kľúč v .env.local.");
-  const model = (process.env.OPENAI_RECIPE_MODEL || "gpt-4.1-mini").trim();
+  // gpt-4.1-mini OpenAI vypína 14.1.2027 → gpt-6-luna (len predvolená
+  // temperature, krátke uvažovanie "low").
+  const model = (process.env.OPENAI_RECIPE_MODEL || "gpt-6-luna").trim();
+  const tuning = /^(gpt-6|gpt-5\.\d)/i.test(model)
+    ? { reasoning_effort: process.env.OPENAI_REASONING_EFFORT || "low", max_completion_tokens: 16000 }
+    : { temperature: 0, max_completion_tokens: 6000 };
   const res = await fetch(`${supabaseUrl.replace(/\/$/, "")}/functions/v1/${fn}`, {
     method: "POST",
     headers: {
@@ -58,8 +63,7 @@ async function chat(system: string, user: string): Promise<Record<string, unknow
     body: JSON.stringify({
       model,
       response_format: { type: "json_object" },
-      temperature: 0,
-      max_completion_tokens: 6000,
+      ...tuning,
       messages: [
         { role: "system", content: system },
         { role: "user", content: user },

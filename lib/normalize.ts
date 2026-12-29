@@ -34,7 +34,10 @@ export function normalizeSkDate(value: unknown): string {
 // per run, which left the DB with mixed decimal separators. Anything that is not
 // a plain number (ranges, text) is returned trimmed and untouched.
 export function normalizePrice(value: unknown): string {
-  const s = (value === null || value === undefined ? "" : String(value)).trim();
+  // Mena za cenou ("1,75 €", "29,90 Kč", "4,99 zł") sa zahodí — v databáze je len číslo.
+  const s = (value === null || value === undefined ? "" : String(value))
+    .replace(/\s*(?:€|eur|kč|czk|zł|pln)\.?\s*$/i, "")
+    .trim();
   if (!s) return "";
   // Czech flat-price notation: "299,-" / "299.-" / "299,–" → "299,00"
   const flat = s.match(/^(\d+)\s*[.,]\s*[-–—]$/);

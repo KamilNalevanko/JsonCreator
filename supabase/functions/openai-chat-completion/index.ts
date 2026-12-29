@@ -50,7 +50,7 @@ Deno.serve(async (req) => {
 
     // Keep this proxy generic: the Next app can send almost the same payload it previously sent to OpenAI.
     const openAiPayload: Record<string, unknown> = {
-      model: body.model ?? 'gpt-4.1-mini',
+      model: body.model ?? 'gpt-6-luna',
       messages: body.messages,
       response_format: body.response_format,
       max_completion_tokens: body.max_completion_tokens,
