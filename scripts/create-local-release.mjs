@@ -106,6 +106,10 @@ echo Open this URL if browser does not open automatically:
 echo http://localhost:3000
 echo.
 start "" "http://localhost:3000"
+rem Len tento počítač: editor má plný prístup k databáze, nesmie byť
+rem dostupný z Wi-Fi siete (Next.js inak počúva na všetkých adresách).
+set HOSTNAME=127.0.0.1
+set PORT=3000
 node .\\server.js
 pause
 `;

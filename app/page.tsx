@@ -3109,7 +3109,7 @@ export default function Home() {
             <div className="absolute top-4 right-6 z-10 flex flex-col items-end gap-2">
               <div className="flex flex-wrap items-center justify-end gap-3">
                 {/* Prehľad čísel z GA4, Appodealu a Play — samostatná stránka. */}
-                <a
+                <a title="Otvorí v novej karte prehľad appky: počet používateľov, reklamy a príjmy."
                   href="/prehlad"
                   target="_blank"
                   rel="noopener"
@@ -3118,7 +3118,7 @@ export default function Home() {
                   📈 Prehľad appky
                 </a>
                 {/* Presnosť AI podľa obchodov (z opráv zákazníka). */}
-                <a
+                <a title="Otvorí v novej karte presnosť AI podľa obchodov: koľko produktov musel zákazník opraviť a či sa AI zlepšuje."
                   href="/kvalita"
                   target="_blank"
                   rel="noopener"
@@ -3126,14 +3126,14 @@ export default function Home() {
                 >
                   🎯 Kvalita AI
                 </a>
-                <button
+                <button title="Pošle upozornenie (push notifikáciu) do telefónov používateľov appky."
                   type="button"
                   onClick={() => setShowNotifModal(true)}
                   className="rounded-xl border border-black/10 bg-[var(--surface)] px-5 py-3 text-sm font-semibold text-[color:var(--ink)] outline-none transition hover:border-black/30"
                 >
                   📣 Poslať notifikáciu
                 </button>
-                <button
+                <button title="Prepne vzhľad editora medzi svetlým a tmavým."
                   type="button"
                   onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
                   className="rounded-xl border border-black/10 bg-[var(--surface)] px-5 py-3 text-sm font-semibold text-[color:var(--ink)] outline-none transition hover:border-black/30"
@@ -3189,7 +3189,7 @@ export default function Home() {
                 <div className="flex items-center gap-2">
                   {/* Obnova rozrobeného letáku zo schránky (napr. po páde/reštarte
                       servera) — vloží JSON z „Kopírovať JSON" a pokračuje sa ďalej. */}
-                  <button
+                  <button title="Vloží zoznam produktov z JSON textu, ktorý máš skopírovaný (napr. z inej analýzy)."
                     type="button"
                     onClick={async () => {
                       try {
@@ -3226,7 +3226,7 @@ export default function Home() {
                     📋 {t("btn_paste_json")}
                   </button>
                   {aiExtracted.length > 0 ? (
-                    <button
+                    <button title="Skopíruje všetky nájdené produkty ako JSON text do schránky (záloha alebo poslanie ďalej)."
                       type="button"
                       onClick={() => {
                         navigator.clipboard.writeText(JSON.stringify(aiExtracted, null, 2));
@@ -3254,7 +3254,7 @@ export default function Home() {
                   }}
                   className="hidden"
                 />
-                <button
+                <button title="Vyber PDF leták z počítača, ktorý má AI prečítať."
                   type="button"
                   onClick={() => aiFileInputRef.current?.click()}
                   className="rounded-full border border-black/10 bg-[var(--surface)] px-4 py-2 text-xs font-semibold text-[color:var(--ink)] shadow-sm transition hover:border-black/25"
@@ -3285,7 +3285,7 @@ export default function Home() {
                     <option key={s.value} value={s.value}>{s.label}</option>
                   ))}
                 </select>
-                <button
+                <button title="Spustí AI analýzu vybraného PDF letáku: nájde produkty, ceny, gramáže a zaradenia. Trvá asi 1–2 minúty."
                   type="button"
                   onClick={handleAiExtract}
                   disabled={isAiExtracting || !aiCountry || !aiShop}
@@ -3304,7 +3304,7 @@ export default function Home() {
                       title="Číslo strany, ktorú AI vynechala (aj viac: 5,7)"
                       className="w-16 bg-transparent text-xs text-[color:var(--ink)] outline-none"
                     />
-                    <button
+                    <button title="AI prečíta znova len zadanú stranu a pridá produkty, ktoré na nej chýbajú."
                       type="button"
                       onClick={handleAiExtractPages}
                       disabled={isAiExtracting || !aiExtraPages.trim()}
@@ -3343,7 +3343,7 @@ export default function Home() {
                   <span className="text-sm font-medium text-[color:var(--ink)]">{aiExtractStatus}</span>
                 ) : null}
                 {aiExtracted.length > 0 ? (
-                  <button
+                  <button title="Zobrazí alebo skryje vysvetlivky, čo znamenajú farby a tlačidlá pri produktoch."
                     type="button"
                     onClick={() => setAiShowHelp((v) => !v)}
                     className="rounded-full border border-black/25 px-3 py-1.5 text-sm font-semibold text-[color:var(--ink)] hover:border-black/50"
@@ -3384,7 +3384,7 @@ export default function Home() {
                             ⚠ Na {pages.length === 1 ? "strane" : "stranách"} <b>{pages.join(", ")}</b> je viac cien ako načítaných produktov.
                             Zvyčajne sú to nepotraviny, ktoré AI zámerne vynecháva — stačí stranu zbežne pozrieť, či nechýba potravina.
                             {" "}
-                            <button type="button" onClick={() => setAiWarnDetail((v) => !v)} className="font-semibold underline">
+                            <button title="Zobrazí alebo skryje podrobnosti upozornenia." type="button" onClick={() => setAiWarnDetail((v) => !v)} className="font-semibold underline">
                               {aiWarnDetail ? "skryť podrobnosti" : "podrobnosti"}
                             </button>
                           </div>
@@ -3424,7 +3424,7 @@ export default function Home() {
                       onChange={e => setFlyerDateFrom(e.target.value)}
                       className={`rounded-xl border ${flyerDateFrom ? "border-black/10" : "border-red-400 ring-1 ring-red-300"} bg-[var(--surface)] px-3 py-2 pr-9 text-sm text-[color:var(--ink)] shadow-sm outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-emerald-300`}
                     />
-                    <button
+                    <button title="Otvorí kalendár na výber dátumu."
                       type="button"
                       onClick={() => { flyerDateFromRef.current?.showPicker?.(); flyerDateFromRef.current?.focus(); }}
                       aria-label="Otvoriť kalendár"
@@ -3447,7 +3447,7 @@ export default function Home() {
                       onChange={e => setFlyerDateTo(e.target.value)}
                       className={`rounded-xl border ${flyerDateTo ? "border-black/10" : "border-red-400 ring-1 ring-red-300"} bg-[var(--surface)] px-3 py-2 pr-9 text-sm text-[color:var(--ink)] shadow-sm outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-emerald-300`}
                     />
-                    <button
+                    <button title="Otvorí kalendár na výber dátumu."
                       type="button"
                       onClick={() => { flyerDateToRef.current?.showPicker?.(); flyerDateToRef.current?.focus(); }}
                       aria-label="Otvoriť kalendár"
@@ -3472,7 +3472,7 @@ export default function Home() {
                       className="rounded-xl border border-black/10 bg-[var(--surface)] px-2 py-1.5 text-sm text-[color:var(--ink)] shadow-sm outline-none"
                     />
                     {flyerNotifyAt && (
-                      <button type="button" onClick={() => setFlyerNotifyAt("")} className="rounded-full border border-black/15 px-3 py-1 text-sm font-semibold hover:border-black/40">zrušiť čas</button>
+                      <button title="Zruší naplánovaný čas: leták sa zobrazí hneď po nahratí." type="button" onClick={() => setFlyerNotifyAt("")} className="rounded-full border border-black/15 px-3 py-1 text-sm font-semibold hover:border-black/40">zrušiť čas</button>
                     )}
                   </label>
                   <span className="text-sm font-medium text-[color:var(--ink)]">
@@ -3535,7 +3535,7 @@ export default function Home() {
                     {t("ai_label_to")}
                     <input type="date" className="rounded-md border border-black/15 bg-[var(--surface)] px-2 py-1 text-xs text-[color:var(--ink)]" value={skToIso(bulkDateTo)} onChange={e => setBulkDateTo(isoToSk(e.target.value))} />
                   </label>
-                  <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => applyBulkDates()} disabled={!bulkDateFrom && !bulkDateTo} className="rounded-md bg-black px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-black/75 disabled:opacity-40">{t("ai_apply_whole") ?? "Použiť na celý leták"}</button>
+                  <button title="Nastaví tento dátum od–do všetkým produktom v letáku." type="button" onMouseDown={e => e.preventDefault()} onClick={() => applyBulkDates()} disabled={!bulkDateFrom && !bulkDateTo} className="rounded-md bg-black px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-black/75 disabled:opacity-40">{t("ai_apply_whole") ?? "Použiť na celý leták"}</button>
                   <button
                     type="button"
                     onClick={() => setAiOnlyFlagged((v) => !v)}
@@ -3576,7 +3576,7 @@ export default function Home() {
                           {t("ai_label_to")}
                           <input type="date" className="rounded-md border border-black/15 bg-[var(--surface)] px-2 py-0.5 text-xs text-[color:var(--ink)]" value={skToIso(pageDates[item.page as number]?.to || "")} onChange={e => setPageDate(item.page as number, "to", isoToSk(e.target.value))} />
                         </label>
-                        <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => applyPageDates(item.page as number)} disabled={!(pageDates[item.page as number]?.from || pageDates[item.page as number]?.to)} className="shrink-0 rounded-md border border-black/20 px-2 py-0.5 text-[10px] font-semibold text-[color:var(--muted)] transition hover:border-black/40 hover:text-[color:var(--ink)] disabled:opacity-40">{t("ai_apply_page") ?? "Dátum na stranu"}</button>
+                        <button title="Nastaví tento dátum od–do len produktom na tejto strane." type="button" onMouseDown={e => e.preventDefault()} onClick={() => applyPageDates(item.page as number)} disabled={!(pageDates[item.page as number]?.from || pageDates[item.page as number]?.to)} className="shrink-0 rounded-md border border-black/20 px-2 py-0.5 text-[10px] font-semibold text-[color:var(--muted)] transition hover:border-black/40 hover:text-[color:var(--ink)] disabled:opacity-40">{t("ai_apply_page") ?? "Dátum na stranu"}</button>
                         <div className="h-px flex-1 bg-black/30" />
                       </div>
                     )}
@@ -3601,9 +3601,9 @@ export default function Home() {
                         <div className="mb-1 flex flex-wrap items-center gap-2 rounded-md bg-violet-600 px-2 py-1 text-[11px] font-semibold text-white">
                           <span>🔎 {item.checkIssue}{item.checkSuggest ? ` → návrh: ${item.checkSuggestSub ? `${locLabelFor(item.checkSuggestSub).replace(/\s+/g, " ")} › ` : ""}${locLabelFor(item.checkSuggest)}` : ""}</span>
                           {item.checkSuggest && placementPath(item.checkSuggest, item.checkSuggestSub) ? (
-                            <button tabIndex={-1} onClick={() => { const path = placementPath(item.checkSuggest || "", item.checkSuggestSub); if (path) setAiExtracted(prev => prev.map((it, i) => i === idx ? { ...it, ...path, placementEdited: true, checkIssue: undefined, checkSuggest: undefined } : it)); }} className="rounded bg-white px-1.5 py-0.5 text-violet-700 hover:bg-violet-100">Použiť návrh</button>
+                            <button title="Prijme zaradenie, ktoré navrhla kontrola zaradení." tabIndex={-1} onClick={() => { const path = placementPath(item.checkSuggest || "", item.checkSuggestSub); if (path) setAiExtracted(prev => prev.map((it, i) => i === idx ? { ...it, ...path, placementEdited: true, checkIssue: undefined, checkSuggest: undefined } : it)); }} className="rounded bg-white px-1.5 py-0.5 text-violet-700 hover:bg-violet-100">Použiť návrh</button>
                           ) : null}
-                          <button tabIndex={-1} onClick={() => setAiExtracted(prev => prev.map((it, i) => i === idx ? { ...it, checkIssue: undefined, checkSuggest: undefined } : it))} className="rounded bg-violet-500 px-1.5 py-0.5 hover:bg-violet-400">Je to OK</button>
+                          <button title="Zaradenie je správne – upozornenie sa skryje." tabIndex={-1} onClick={() => setAiExtracted(prev => prev.map((it, i) => i === idx ? { ...it, checkIssue: undefined, checkSuggest: undefined } : it))} className="rounded bg-violet-500 px-1.5 py-0.5 hover:bg-violet-400">Je to OK</button>
                         </div>
                       )}
                       {/* Blokujúca chyba ceny — dôvod priamo pri produkte */}
@@ -3692,7 +3692,7 @@ export default function Home() {
                       {item.priceCheck ? (
                         <div className={`flex items-center gap-2 rounded-md px-2 py-1 text-sm ${item.priceCheck.startsWith("✓") ? "bg-sky-50 text-sky-800" : "bg-red-50 font-semibold text-red-700"}`}>
                           <span>{item.priceCheck.startsWith("✓") ? "" : "💰 "}{item.priceCheck}</span>
-                          <button tabIndex={-1} onClick={() => setAiExtracted(prev => prev.map((it, i) => i === idx ? { ...it, priceCheck: undefined } : it))} className="ml-auto shrink-0 rounded bg-white px-1.5 py-0.5 text-xs font-semibold hover:bg-black/5">Cena je OK</button>
+                          <button title="Cena je správna (len sa líši od starších akcií) – upozornenie sa skryje." tabIndex={-1} onClick={() => setAiExtracted(prev => prev.map((it, i) => i === idx ? { ...it, priceCheck: undefined } : it))} className="ml-auto shrink-0 rounded bg-white px-1.5 py-0.5 text-xs font-semibold hover:bg-black/5">Cena je OK</button>
                         </div>
                       ) : null}
                       {/* Pamäť zaradení: oprava alebo návrh z histórie */}
@@ -3710,7 +3710,7 @@ export default function Home() {
                           return (
                             <div className="flex items-center gap-2 rounded-md bg-sky-50 px-2 py-1 text-[11px] text-sky-800">
                               <span>{t("ai_history_fixed", { ...vars, ai: locLabelFor((item.aiPlacementKey || "").split("@")[0]) })}</span>
-                              <button tabIndex={-1} onClick={() => setPk(item.aiPlacementKey || "")} className="rounded bg-white px-1.5 py-0.5 font-semibold hover:bg-sky-100">{t("ai_history_undo")}</button>
+                              <button title="Vráti zaradenie, ktoré navrhla AI." tabIndex={-1} onClick={() => setPk(item.aiPlacementKey || "")} className="rounded bg-white px-1.5 py-0.5 font-semibold hover:bg-sky-100">{t("ai_history_undo")}</button>
                             </div>
                           );
                         }
@@ -3718,7 +3718,7 @@ export default function Home() {
                           return (
                             <div className="flex items-center gap-2 rounded-md bg-amber-50 px-2 py-1 text-[11px] text-amber-800">
                               <span>{t("ai_history_suggest", { ...vars, label: locLabelFor(hk) })}</span>
-                              <button tabIndex={-1} onClick={() => setPk(hkId)} className="rounded bg-white px-1.5 py-0.5 font-semibold hover:bg-amber-100">{t("ai_history_use")}</button>
+                              <button title="Použije zaradenie, ktoré mal tento produkt naposledy v databáze." tabIndex={-1} onClick={() => setPk(hkId)} className="rounded bg-white px-1.5 py-0.5 font-semibold hover:bg-amber-100">{t("ai_history_use")}</button>
                             </div>
                           );
                         }
@@ -3823,7 +3823,7 @@ export default function Home() {
                       ⚠ {aiUnplacedRows.size} bez zaradenia (oranžové) — nahrajú sa, ale v appke sa zobrazia až po doplnení zaradenia
                     </span>
                   ) : null}
-                  <button
+                  <button title="Uloží produkty do databázy a nahrá ich do appky ako nový leták obchodu."
                     onClick={() => {
                       // Kontrola dátumov HNEĎ na prvý klik — pri chybe sa okno
                       // neotvorí, chybné produkty sa vyznačia červeno v zozname.
@@ -3892,11 +3892,11 @@ export default function Home() {
                       )}
                     </div>
                     <div className="mt-5 flex justify-end gap-2">
-                      <button
+                      <button title="Zavrie okno bez nahratia."
                         onClick={() => setAiSaveModal(false)}
                         className="rounded-xl px-4 py-2 text-xs font-semibold text-[color:var(--muted)] hover:bg-black/[0.05] transition"
                       >{t("ai_btn_cancel")}</button>
-                      <button
+                      <button title="Uloží produkty do databázy a nahrá leták do appky."
                         disabled={!aiSaveShop || isAiSaving}
                         onClick={async () => {
                           if (!aiSaveShop) return;
@@ -4287,7 +4287,7 @@ export default function Home() {
                     
                     {/* Chevron button pre zobrazenie všetkých možnností */}
                       {loadedFlyer && loadedProductsList.length > 0 && (
-                      <button
+                      <button title="Zobrazí alebo skryje zoznam produktov z databázy."
                         type="button"
                         tabIndex={-1}
                         onMouseDown={(e) => e.preventDefault()}
@@ -4352,7 +4352,7 @@ export default function Home() {
                 {/* Buttons vedľa inputu - viditeľné iba keď je vybraný produkt z DB */}
                 {selectedLoadedEntry && (
                   <div className="flex items-center gap-2">
-                    <button
+                    <button title="Natrvalo zmaže tento produkt z databázy (z letáku v appke ho nezmaže)."
                       type="button"
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() =>
@@ -4377,7 +4377,7 @@ export default function Home() {
             <div ref={flyerBlockRef} className="relative mt-6 rounded-2xl border border-black/10 bg-[var(--surface)] px-4 py-3">
               <div className="flex flex-wrap items-center justify-end gap-3">
                 <div className="flex items-center gap-3">
-                  <label className="flex items-center gap-2 text-xs text-[color:var(--muted)]">
+                  <label title="Ukáže len produkty, ktoré sú v letáku v appke, ale v databáze ich nenájdeš (napr. staršia akcia alebo iná veľkosť) – opraviť sa dajú len tu." className="flex items-center gap-2 text-xs text-[color:var(--muted)]">
                     <input
                       type="checkbox"
                       checked={flyerSearchOnlyOrphans}
@@ -4385,7 +4385,7 @@ export default function Home() {
                     />
                     len čo sa v databáze nedá nájsť
                   </label>
-                  <button
+                  <button title="Načíta všetky produkty z letákov tohto obchodu, ktoré appka práve zobrazuje – dajú sa tu nájsť, opraviť aj zmazať."
                     type="button"
                     onClick={() => void loadFlyerSearch(true)}
                     disabled={!bucketPath || !shop || flyerSearchLoading}
@@ -4423,7 +4423,7 @@ export default function Home() {
                     {flyerSearchItems.length} produktov v letákoch ·{" "}
                     {flyerSearchItems.filter((h) => !h.inDb).length} sa nedá nájsť v databáze
                   </span>
-                  <button
+                  <button title="Zavrie zoznam produktov z letákov."
                     type="button"
                     onClick={() => setFlyerSearchOpen(false)}
                     className="rounded-md border border-black/10 px-2 py-1 text-[11px] font-semibold text-[color:var(--ink)] transition hover:border-black/30"
@@ -4590,7 +4590,7 @@ export default function Home() {
                             </label>
                           </div>
                           <div className="mt-2 flex items-center gap-2">
-                            <button
+                            <button title="Uloží opravu do letáku v appke a ak je v databáze tá istá akcia, opraví ju aj tam."
                               type="button"
                               onClick={() => void saveFlyerEdit(hit)}
                               disabled={flyerSavingKey === key}
@@ -4598,7 +4598,7 @@ export default function Home() {
                             >
                               {flyerSavingKey === key ? "Ukladám…" : "Uložiť do letáka"}
                             </button>
-                            <button
+                            <button title="Zruší úpravu bez uloženia."
                               type="button"
                               onClick={cancelFlyerEdit}
                               className="rounded-md border border-black/10 px-4 py-2 text-xs font-semibold text-[color:var(--ink)] transition hover:border-black/30"
@@ -4654,14 +4654,14 @@ export default function Home() {
                           </div>
                         </div>
                         <div className="flex shrink-0 items-center gap-2">
-                          <button
+                          <button title="Otvorí úpravu tohto produktu v letáku (názov, cena, gramáž, dátumy, zaradenie)."
                             type="button"
                             onClick={() => startFlyerEdit(hit)}
                             className="rounded-md border border-black/10 px-3 py-1.5 text-xs font-semibold text-[color:var(--ink)] transition hover:border-black/30"
                           >
                             Upraviť
                           </button>
-                          <button
+                          <button title="Zmaže produkt z letáku v appke. V databáze ostane (slúži na učenie a históriu)."
                             type="button"
                             onClick={() => void deleteFlyerHit(hit)}
                             disabled={flyerDeletingKey === key}
@@ -4754,13 +4754,13 @@ export default function Home() {
                   </div>
 
                   <div className="flex gap-2 pt-2">
-                    <button
+                    <button title="Pridá produkt."
                       onClick={handleConfirmProduct}
                       className="flex-1 rounded-lg bg-[color:var(--accent)] px-3 py-2 text-sm font-medium text-white transition hover:brightness-90"
                     >
                       {t("btn_add")}
                     </button>
-                    <button
+                    <button title="Zavrie bez zmeny."
                       onClick={handleCancelPreview}
                       className="flex-1 rounded-lg border border-[color:var(--accent)]/30 px-3 py-2 text-sm font-medium text-[color:var(--accent)] transition hover:bg-[color:var(--accent)]/10"
                     >
@@ -4947,7 +4947,7 @@ export default function Home() {
                         }
                       }}
                     />
-                    <button
+                    <button title="Otvorí kalendár na výber dátumu."
                       type="button"
                       tabIndex={-1}
                       onMouseDown={(event) => event.preventDefault()}
@@ -4990,7 +4990,7 @@ export default function Home() {
                         }
                       }}
                     />
-                    <button
+                    <button title="Otvorí kalendár na výber dátumu."
                       type="button"
                       tabIndex={-1}
                       onMouseDown={(event) => event.preventDefault()}
@@ -5079,7 +5079,7 @@ placeholder={t("placeholder_extra_info")}
                     />
                     
                     {loadedFlyer && loadedExtraInfosList.length > 0 && (
-                      <button
+                      <button title="Zobrazí alebo skryje návrhy doplnkovej informácie."
                         type="button"
                         tabIndex={-1}
                         onMouseDown={(e) => e.preventDefault()}
@@ -5157,7 +5157,7 @@ placeholder={t("placeholder_extra_info")}
                     </div>
                     <div>{saveNotice}</div>
                   </div>
-                  <button
+                  <button title="Zavrie."
                     type="button"
                     onClick={() => setSaveNotice("")}
                     className="text-green-700 opacity-60 transition hover:opacity-100 dark:text-green-300"
@@ -5172,7 +5172,7 @@ placeholder={t("placeholder_extra_info")}
               {(dbEditRef || editingLoadedRef) && (
                 <div className="rounded-2xl border border-[color:var(--accent)]/30 bg-[color:var(--accent)]/[0.04] p-3">
                   {!promoPanel?.open ? (
-                    <button
+                    <button title="Načíta všetky akcie tohto produktu (až 5 naraz) zo všetkých letákov – dajú sa upraviť na jednom mieste."
                       type="button"
                       onClick={() =>
                         openPromoPanel({
@@ -5196,7 +5196,7 @@ placeholder={t("placeholder_extra_info")}
                           Akcie: {promoPanel.name} · {promoPanel.amount}
                           {promoPanel.unit}
                         </span>
-                        <button
+                        <button title="Zavrie panel akcií."
                           type="button"
                           onClick={() => setPromoPanel(null)}
                           className="text-xs text-[color:var(--muted)] hover:text-[color:var(--ink)]"
@@ -5317,7 +5317,7 @@ placeholder={t("placeholder_extra_info")}
                           ))}
 
                           <div className="flex flex-wrap items-center gap-2">
-                            <button
+                            <button title="Pridá ďalšiu akciu tohto produktu (napr. iná cena v inom týždni), najviac 5."
                               type="button"
                               disabled={promoPanel.promos.length >= 5}
                               onClick={() =>
@@ -5346,7 +5346,7 @@ placeholder={t("placeholder_extra_info")}
                             >
                               ＋ Ďalšia akcia {promoPanel.promos.length >= 5 ? "(max 5)" : ""}
                             </button>
-                            <button
+                            <button title="Uloží všetky akcie tohto produktu do databázy aj letákov."
                               type="button"
                               disabled={promoPanel.saving}
                               onClick={savePromoPanel}
@@ -5376,7 +5376,7 @@ placeholder={t("placeholder_extra_info")}
               <div className="flex items-center gap-3 flex-nowrap">
                 {dbEditRef ? (
                   <>
-                    <button
+                    <button title="Uloží zmeny tohto produktu do databázy a do najnovšieho letáku, kde je."
                       className="rounded-full bg-[color:var(--btn-primary-bg)] px-6 py-3 text-sm font-semibold text-white shadow-[var(--btn-primary-shadow)] transition hover:brightness-95 hover:scale-[1.02] active:scale-[0.99] disabled:opacity-60"
                       onClick={updateProductInDb}
                       type="button"
@@ -5384,14 +5384,14 @@ placeholder={t("placeholder_extra_info")}
                     >
                       {isDbUpdating ? "Ukladam..." : "Ulozit zmeny do DB"}
                     </button>
-                    <button
+                    <button title="Zruší úpravy a vráti pôvodné hodnoty z databázy."
                       className="rounded-full border border-black/10 px-6 py-3 text-sm font-semibold text-[color:var(--ink)] transition hover:border-black/30 hover:scale-[1.02] active:scale-[0.99]"
                       onClick={cancelDbEdit}
                       type="button"
                     >
                       Zrusit zmeny DB
                     </button>
-                    <button
+                    <button title="Natrvalo zmaže tento produkt z databázy."
                       className="rounded-full bg-[color:var(--btn-danger-bg)] px-6 py-3 text-sm font-semibold text-white shadow-[var(--btn-danger-shadow)] transition hover:bg-[color:var(--btn-danger-hover)] hover:scale-[1.02] active:scale-[0.99] disabled:opacity-60"
                       onClick={() => {
                         if (!dbEditRef) return;
@@ -5407,7 +5407,7 @@ placeholder={t("placeholder_extra_info")}
                   </>
                 ) : (
                   <>
-                    <button
+                    <button title="Uloží produkt: pri úprave ho opraví v databáze aj v najnovšom letáku, nový produkt pridá do zoznamu nižšie."
                       className="rounded-full bg-[color:var(--btn-primary-bg)] px-6 py-3 text-sm font-semibold text-white shadow-[var(--btn-primary-shadow)] transition hover:brightness-95 hover:scale-[1.02] active:scale-[0.99] disabled:opacity-60"
                       onClick={addProduct}
                       type="button"
@@ -5416,7 +5416,7 @@ placeholder={t("placeholder_extra_info")}
                       {editingId || editingLoadedRef ? t("btn_save_changes") : t("btn_add_product")}
                     </button>
                     {editingId || editingLoadedRef ? (
-                      <button
+                      <button title="Zruší úpravu a vyčistí formulár."
                         className="rounded-full border border-[color:var(--btn-neutral-outline-border)] px-6 py-3 text-sm font-semibold text-[color:var(--ink)] transition hover:border-[color:var(--btn-neutral-outline-border-hover)] hover:scale-[1.02] active:scale-[0.99]"
                         onClick={cancelEdit}
                         type="button"
@@ -5424,14 +5424,14 @@ placeholder={t("placeholder_extra_info")}
                         {t("btn_cancel_edit")}
                       </button>
                     ) : null}
-                    <button
+                    <button title="Stiahne zoznam produktov letáku ako JSON súbor do počítača (záloha)."
                       className="rounded-full bg-[color:var(--btn-neutral-bg)] px-6 py-3 text-sm font-semibold text-white shadow-[var(--btn-neutral-shadow)] transition hover:brightness-110 hover:scale-[1.02] active:scale-[0.99]"
                       onClick={downloadJson}
                       type="button"
                     >
                       {t("btn_download_file")}
                     </button>
-                    <button
+                    <button title="Nahrá celý zoznam „Produkty letáku“ do appky ako nový leták obchodu (nahradí najstarší slot)."
                       className="rounded-full bg-[color:var(--btn-neutral-bg)] px-6 py-3 text-sm font-semibold text-white shadow-[var(--btn-neutral-shadow)] transition hover:brightness-110 hover:scale-[1.02] active:scale-[0.99] disabled:opacity-60"
                       onClick={handleUploadClick}
                       type="button"
@@ -5439,7 +5439,7 @@ placeholder={t("placeholder_extra_info")}
                     >
                       {isUploading ? "Nahrávam..." : "Nahrať na server"}
                     </button>
-                    <button
+                    <button title="Vymaže formulár a zoznam „Produkty letáku“ v editore. Databázy ani letákov v appke sa to netýka."
                       className="ml-auto rounded-full bg-[color:var(--btn-danger-bg)] px-6 py-3 text-sm font-semibold text-white shadow-[var(--btn-danger-shadow)] transition hover:bg-[color:var(--btn-danger-hover)] hover:scale-[1.02] active:scale-[0.99]"
                       onClick={handleClearAllClick}
                       type="button"
@@ -5495,14 +5495,14 @@ placeholder={t("placeholder_extra_info")}
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <button
+                        <button title="Otvorí produkt vo formulári hore na úpravu."
                           className="rounded-full border border-black/10 px-3 py-1 text-xs font-semibold text-[color:var(--muted)] transition hover:border-black/30"
                           onClick={() => startEdit(item.entry)}
                           type="button"
                         >
                           {t("btn_edit")}
                         </button>
-                        <button
+                        <button title="Odstráni produkt zo zoznamu v editore (v appke sa to prejaví až po nahratí)."
                           className="rounded-full border border-black/10 px-3 py-1 text-xs font-semibold text-[color:var(--muted)] transition hover:border-black/30"
                           onClick={() => removeProduct(item.entry.id)}
                           type="button"
@@ -5533,14 +5533,14 @@ placeholder={t("placeholder_extra_info")}
               Naozaj chceš zmazať produkt <strong>"{dbDeleteConfirmRef.name}"</strong> z databázy?
             </p>
             <div className="flex gap-3">
-              <button
+              <button title="Zavrie bez zmeny."
                 onClick={() => setDbDeleteConfirmRef(null)}
                 type="button"
                 className="flex-1 rounded-full border-2 border-[color:var(--modal-border)] px-6 py-3 text-sm font-semibold text-white hover:bg-[color:var(--modal-cancel-hover)] transition-colors"
               >
                 {t("btn_cancel")}
               </button>
-              <button
+              <button title="Potvrdí zmazanie."
                 onClick={confirmDeleteProductFromDb}
                 disabled={isDbUpdating}
                 type="button"
@@ -5564,13 +5564,13 @@ placeholder={t("placeholder_extra_info")}
               Leták bude nahraný do databázy.
             </p>
             <div className="flex gap-3">
-              <button
+              <button title="Zavrie bez nahratia."
                 onClick={() => setShowUploadConfirm(false)}
                 className="flex-1 rounded-full border-2 border-[color:var(--modal-border)] px-6 py-3 text-sm font-semibold text-white hover:bg-[color:var(--modal-cancel-hover)] transition-colors"
               >
                 {t("btn_cancel")}
               </button>
-              <button
+              <button title="Potvrdí nahratie letáku do appky."
                 onClick={uploadToSupabase}
                 className="flex-1 rounded-full bg-[color:var(--btn-primary-bg)] px-6 py-3 text-sm font-semibold text-white hover:brightness-90 transition-colors"
               >
@@ -5592,13 +5592,13 @@ placeholder={t("placeholder_extra_info")}
               Týmto sa vymažú všetky produkty z aktuálneho letáku.
             </p>
             <div className="flex gap-3">
-              <button
+              <button title="Zavrie bez zmeny."
                 onClick={() => setShowClearAllConfirm(false)}
                 className="flex-1 rounded-full border-2 border-[color:var(--modal-border)] px-6 py-3 text-sm font-semibold text-white hover:bg-[color:var(--modal-cancel-hover)] transition-colors"
               >
                 {t("btn_cancel")}
               </button>
-              <button
+              <button title="Potvrdí vymazanie formulára a zoznamu v editore."
                 onClick={confirmClearAll}
                 className="flex-1 rounded-full bg-[color:var(--btn-danger-bg)] px-6 py-3 text-sm font-semibold text-white hover:bg-[color:var(--btn-danger-hover)] transition-colors"
               >
@@ -5647,7 +5647,7 @@ placeholder={t("placeholder_extra_info")}
               </label>
             </div>
             <div className="mt-6 flex gap-3">
-              <button
+              <button title="Zavrie."
                 onClick={() => setShowCustomPalette(false)}
                 type="button"
                 className="flex-1 rounded-full border-2 border-[color:var(--modal-border)] px-6 py-3 text-sm font-semibold text-white hover:bg-[color:var(--modal-cancel-hover)] transition-colors"

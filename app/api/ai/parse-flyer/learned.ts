@@ -5,6 +5,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 //    z nich naučí vzor (kartová cena, multipack, gramáž…), nie konkrétne hodnoty.
 // 2) Názov, ktorý zákazník opravil na to isté aspoň v 2 rôznych letákoch,
 //    sa opraví automaticky (jednorazová oprava sa nepreberá — mohla byť omyl).
+//    Ďalšie poistky v route.ts: AI názov sa NEmení, ak je sám platným
+//    produktom v databáze obchodu, a cieľový názov v nej musí existovať.
 
 type Change = { name: string; field: string; ai: string; final: string };
 
@@ -25,7 +27,7 @@ export async function loadLearned(db: SupabaseClient, country: string, shop: str
   if (!country || !shop || process.env.LEARN === "off") return empty;
   const { data, error } = await db
     .from("ai_flyer_runs")
-    .select("id, changes")
+    .select("id, date_from, changes")
     .eq("country", country)
     .eq("shop", shop)
     .order("created_at", { ascending: false })
@@ -33,19 +35,22 @@ export async function loadLearned(db: SupabaseClient, country: string, shop: str
   if (error || !data?.length) return empty;
 
   // názov: ai → final → v koľkých letákoch
-  const renameRuns = new Map<string, Map<string, Set<number>>>();
+  // počíta sa podľa RÔZNYCH letákov (dátum od), nie podľa nahratí — ten istý
+  // leták nahratý 2× nie je dôkaz
+  const renameRuns = new Map<string, Map<string, Set<string>>>();
   const lines: string[] = [];
   const seen = new Set<string>();
-  for (const run of data as { id: number; changes: Change[] }[]) {
+  for (const run of data as { id: number; date_from: string | null; changes: Change[] }[]) {
+    const flyerId = String(run.date_from || run.id);
     for (const c of run.changes || []) {
       if (!c || !c.field) continue;
       const ai = String(c.ai || "").trim();
       const fin = String(c.final || "").trim();
       if (!ai || !fin || ai === fin) continue;
       if (c.field === "name") {
-        const m = renameRuns.get(ai) || new Map<string, Set<number>>();
-        const s = m.get(fin) || new Set<number>();
-        s.add(run.id);
+        const m = renameRuns.get(ai) || new Map<string, Set<string>>();
+        const s = m.get(fin) || new Set<string>();
+        s.add(flyerId);
         m.set(fin, s);
         renameRuns.set(ai, m);
       }

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import HoverHelp from "./HoverHelp";
 
 export const metadata: Metadata = {
   title: "CAP Letak Generator",
@@ -15,6 +16,7 @@ export default function RootLayout({
     <html lang="sk">
       <body>
         {children}
+        <HoverHelp />
       </body>
     </html>
   );

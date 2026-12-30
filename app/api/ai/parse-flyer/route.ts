@@ -51,6 +51,8 @@ interface Product {
   requires_coupon?: boolean;
   /** Akcia „N+M zadarmo" / „2. za polovicu", keď je vytlačená cena za 1 ks pred akciou. */
   multibuy?: string;
+  /** cena za kus pri akcii, ak je VYTLAČENÁ („przy zakupie 3 – 2,66 zł") */
+  deal_price?: string;
 }
 
 // Jednoznačné frázy „len s kartou / aplikáciou" (SK/CZ/PL) — rovnaké ako
@@ -293,6 +295,7 @@ function applyMultibuy(
   price: string,
   multibuy: unknown,
   lang: string = "sk",
+  recalc = false,
 ): { price: string; note: string } {
   const mb = String(multibuy || "").trim().toLowerCase().replace(/\s+/g, "");
   const n = Number(String(price).replace(",", "."));
@@ -321,6 +324,19 @@ function applyMultibuy(
     }
   }
   if (!factor) return { price, note: "" };
+  // Kamil 30.12.: akciová cena = cena VYTLAČENÁ pri produkte, nič sa
+  // neprepočítava. Akcia (2+1, 2. kus za…) sa len zapíše do poznámky.
+  // Starý prepočet sa dá zapnúť MULTIBUY_RECALC=on.
+  if (!recalc && process.env.MULTIBUY_RECALC !== "on") {
+    const nm = mb.match(/^(\d+)\+(\d+)$/);
+    const second = mb.replace(/^(2nd|2x):?/, "");
+    const free = lang === "pl" ? "gratis" : lang === "cz" ? "zdarma" : "zadarmo";
+    const piece = lang === "pl" ? "szt." : "ks";
+    const info = nm
+      ? `akcia ${nm[1]}+${nm[2]} ${free}`.replace(/^akcia/, lang === "pl" ? "promocja" : lang === "cz" ? "akce" : "akcia")
+      : `2. ${piece} za ${/%$/.test(second) ? second : `${second}`}`;
+    return { price, note: info };
+  }
   const eff = (Math.round(n * factor * 100) / 100).toFixed(2).replace(".", ",");
   const label = mb.startsWith("2nd") || mb.startsWith("2x") ? `2. ks za ${mb.replace(/^(2nd|2x):?/, "")}` : mb;
   const note =
@@ -1106,7 +1122,7 @@ export async function POST(req: Request) {
 
     const PRODUCT_SCHEMA = `{
   "meta": { "date_from": "DD.MM.YYYY or null", "date_to": "DD.MM.YYYY or null" },
-  "products": [{ "name": "Brand + product when brand is readable, e.g. Lindt Lindor pralinky", "amount": "...", "unit": "g/kg/ml/l/ks/zväzok/null", "price_sale": "...", "note": "...", "page": N, "placementKey": "...", "food": true, "date_from": "DD.MM.YYYY or empty", "date_to": "DD.MM.YYYY or empty", "requires_card": false, "requires_coupon": false, "multibuy": "" }]
+  "products": [{ "name": "Brand + product when brand is readable, e.g. Lindt Lindor pralinky", "amount": "...", "unit": "g/kg/ml/l/ks/zväzok/null", "price_sale": "...", "note": "...", "page": N, "placementKey": "...", "food": true, "date_from": "DD.MM.YYYY or empty", "date_to": "DD.MM.YYYY or empty", "requires_card": false, "requires_coupon": false, "multibuy": "", "deal_price": "" }]
 }`;
 
     // Build placement lookup + translated list for AI
@@ -1382,6 +1398,7 @@ PRICES:
 - Many flyers (especially Czech ones, prices in Kč) print the decimal part as SMALL RAISED digits after a big number (e.g. big "129" with a small "90" = 129,90). Read such a pair as ONE price with a decimal comma — never as two prices, never as "12990", and never guess missing decimals. In the TEXT LAYER such prices appear GLUED: "13990" means 139,90 and "5990" means 59,90 (the last two digits are the decimals).
 - The same applies to EURO flyers (Slovakia): a big "1" with small raised "49" = 1,49 — NEVER 149 or 149,00. Grocery prices in € are almost always below 30; a result like 149,00 / 249,00 for a chocolate or snack means you glued the raised cents — fix it.
 - NEVER use as "price_sale" the small reference prices printed at the END of the product description or next to a "▼" mark: "Nejnižší cena za posledních 30 dní", "najnižšia cena za posledných 30 dní", "Najniższa cena z 30 dni", "naposledy", "předchozí / původní cena", "poprzednia cena", "cena przed obniżką", "BEZ APLIKACE" / "bez karty" price (when an app/card price is the big one). Penny and Albert print such a number as the last line under the description (e.g. "• vybrané druhy • ▼ 149,90 Kč" or "1 l 339,80 Kč < 179,90 Kč" — the number after "<" or "▼" is the 30-day reference price, NEVER the sale price) — it is NOT the offer price. "price_sale" is the BIG number in the highlighted price tag of the tile.
+- DEAL PRICE: when the flyer PRINTS the price per piece under a multi-buy / quantity deal ("cena za 1 opak. przy zakupie 3 opak. – 2,66 zł", "cena za 1 ks pri kúpe 2 ks 0,69 €", "při koupi 2 ks 1 ks za 39,90", "cena za kus pri kúpe 2 kusov"), copy that printed number into "deal_price" (e.g. "2,66"). If no such per-piece price is printed, "deal_price" is "". Never calculate it yourself.
 - MULTI-BUY ("2+1 zdarma", "1+1 zadarmo", "2+1 GRATIS", "3 za 2", "kup 2 zapłać za 1", "druhý za polovicu", "drugi produkt -50%", "2. kus -50 %"): if the big printed price is the normal price of ONE piece (the flyer does NOT print an already recalculated per-piece price), put that printed single price into "price_sale" and set "multibuy": "N+M" (N paid + M free, e.g. "2+1", "1+1", "6+2"; "3 za 2" = "2+1").
 - SECOND-PIECE deals ("-80% NA CO DRUGI PRODUKT", "cena za co drugą szt.", "druhý kus za 1,39", "2. ks -50 %"): put the REGULAR single price ("cena regularna /szt.", "bežná cena") into "price_sale" and set "multibuy": "2nd:<price of the second piece>" (e.g. regular 6,99 and "1,39 cena za co drugą szt." → price_sale "6,99", multibuy "2nd:1,39"). If only the percentage is printed, use "2nd:-50%". If the flyer already prints the effective per-piece price under the deal (e.g. "cena za 1 ks pri kúpe 2 ks", "1,55 € za 1 ks pri kúpe 2"), use that price and leave "multibuy" "". Otherwise "multibuy" is "".
 - "X zł/szt. przy zakupie 2 szt." / "przy zakupie 3 szt." / "przy zakupie 4-paka" / "pri kúpe 2 ks" next to the BIG price = that big price IS ALREADY the per-piece price when buying that many (Auchan, Stokrotka, Carrefour). price_sale = that big price, "multibuy" "", put "przy zakupie 2 szt." into note. This is NOT a second-piece deal and NOT N+M. The smaller "Przy zakupie 1 szt.: 13,99 zł" is the single-piece price — never use it.
@@ -2201,6 +2218,36 @@ CRITICAL: never invent products and never output a variant that is not printed (
     };
     const mbFor = (item: Product) =>
       item.multibuy && printedPerPiece(item) ? "" : item.multibuy;
+    // Akciová cena = cena VYTLAČENÁ pri produkte (Kamil 30.12.):
+    //  1) leták vytlačil cenu za kus pri akcii („przy zakupie 3 – 2,66 zł",
+    //     „cena za kus pri kúpe 2 ks") → tá (tak ukladá zákazník),
+    //  2) inak veľká vytlačená cena; akcia 2+1 len do poznámky (Albert
+    //     „2+1 zdarma 89,00" → 89,00),
+    //  3) PL: veľká cena pri akcii N+M je „poza promocją" (mimo akcie) a cena
+    //     za kus pri akcii je vždy vytlačená vedľa — ak ju AI neprečítala,
+    //     vyjde rovnako prepočtom (overené: Auchan 8 z 8 produktov).
+    const dealCache = new Map<Product, { price: string; note: string }>();
+    const dealFor = (item: Product) => {
+      const hit = dealCache.get(item);
+      if (hit) return hit;
+      const base = normalizePrice(item.price_sale);
+      const mb = mbFor(item);
+      const info = applyMultibuy(base, mb, lang);
+      const dp = normalizePrice(item.deal_price || "");
+      const bn = Number(base.replace(",", "."));
+      const dn = Number(dp.replace(",", "."));
+      let out: { price: string; note: string };
+      if (dp && dn > 0 && bn > 0 && dn < bn && dn >= bn * 0.3) {
+        const pieceNote = lang === "pl" ? "cena za 1 szt. w promocji" : lang === "cz" ? "cena za 1 ks v akci" : "cena za 1 ks v akcii";
+        out = { price: dp, note: info.note ? `${info.note}, ${pieceNote}` : "" };
+      } else if (lang === "pl" && mb && process.env.MULTIBUY_RECALC !== "off") {
+        out = applyMultibuy(base, mb, lang, true);
+      } else {
+        out = info;
+      }
+      dealCache.set(item, out);
+      return out;
+    };
     // Akciová cena „za kus pri kúpe N ks" skončila v poznámke a ako cena je
     // veľká cena BEZ akcie (Auchan „cena za 1 szt. poza promocją 3,98" +
     // „przy zakupie 2 szt. 3,58"). Zákazník ukladá cenu pri kúpe N ks → tá
@@ -2295,13 +2342,11 @@ CRITICAL: never invent products and never output a variant that is not printed (
         name: capitalizeFirst(moved.name),
         amount: normalized.amount,
         unit: normalized.unit,
-        price_sale: applyMultibuy(normalizePrice(item.price_sale), mbFor(item)).price,
+        price_sale: dealFor(item).price,
         // Regular (crossed-out) price is no longer extracted — the AI only reads
         // the sale price. The field stays in the shape for editor/DB compatibility.
         price_regular: "",
-        note: applyMultibuy(normalizePrice(item.price_sale), mbFor(item)).note
-          ? appendNote(moved.note, applyMultibuy(normalizePrice(item.price_sale), mbFor(item), lang).note)
-          : moved.note,
+        note: dealFor(item).note ? appendNote(moved.note, dealFor(item).note) : moved.note,
         date_from: dates.date_from,
         date_to: dates.date_to,
         page: item.page ?? null,
@@ -2827,7 +2872,13 @@ ${PLACEMENTS_PROMPT}`;
           // víno) → strana sa potichu prečíta znova, ale ak druhé čítanie nič
           // neopraví, zákazník varovanie NEVIDÍ (inak veľa falošných poplachov).
           const suspects: { idx: number; ratio: number; refText: string; weak: boolean }[] = [];
+          // Multipack (4 x 330 ml plechovky, 6 x 1,5 l) má za liter inú cenu
+          // ako jedna fľaša → porovnanie dáva falošné poplachy (Tesco Pepsi).
+          const isMultipack = (it: (typeof items)[number]) =>
+            /\d+\s*[x×]\s*\d/i.test(`${it.note || ""} ${it.amount || ""} ${it.name || ""}`) ||
+            /\b\d+\s*-?\s*(pack|pak|paka|balenie)\b/i.test(`${it.note || ""} ${it.name || ""}`);
           items.forEach((it, idx) => {
+            if (isMultipack(it)) return;
             const r = ratioOf(it, plOf(it));
             if (r && r.suspicious) suspects.push({ idx, ratio: r.ratio, refText: r.ref.refText, weak: r.weak });
           });
@@ -2974,7 +3025,15 @@ Return JSON: {"checks":[{"j":0,"found":true,"price_sale":"299,90","amount":"1","
     // Úplne na konci, aby to nijaký neskorší krok neprepísal späť.
     if (learned.renames.size) {
       const nk = (n: string) => n.normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase();
-      const map = new Map([...learned.renames].map(([a, b]) => [nk(a), b]));
+      const known = new Set(shopKnownNames.map(nk));
+      // poistky: cieľ musí byť v databáze obchodu (zákazník ho neskôr nezmenil)
+      // a pôvodný názov NESMIE byť sám platným produktom (dobrý názov sa
+      // nikdy neprepisuje na podobný)
+      const map = new Map(
+        [...learned.renames]
+          .filter(([a, b]) => known.has(nk(b)) && !known.has(nk(a)))
+          .map(([a, b]) => [nk(a), b]),
+      );
       for (const it of items) {
         const to = map.get(nk(it.name || ""));
         if (to && to !== it.name) {

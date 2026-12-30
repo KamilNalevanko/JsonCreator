@@ -7,6 +7,11 @@ const nextConfig: NextConfig = {
     NEXT_PUBLIC_EDITOR_BUILD: new Date().toISOString().slice(0, 16).replace("T", " "),
   },
   serverExternalPackages: ["mupdf"],
+  experimental: {
+    // Bezpečnostná kontrola (proxy.ts) beží pred každou požiadavkou a bez
+    // tohto by Next.js orezal nahrávané PDF na 10 MB (letáky majú 20–100 MB).
+    proxyClientMaxBodySize: "300mb",
+  },
   outputFileTracingIncludes: {
     "/api/ai/parse-flyer": [
       "./node_modules/mupdf/**/*",
