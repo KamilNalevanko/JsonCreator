@@ -3106,7 +3106,11 @@ export default function Home() {
 
         <section className="grid gap-6 lg:grid-cols-[minmax(980px,3fr)_minmax(300px,1fr)]">
           <div className="relative rounded-3xl bg-[color:var(--form)] p-5 shadow-[var(--shadow)] animate-[fade-in_0.6s_ease-out]">
-            <div className="absolute top-4 right-6 z-10 flex flex-col items-end gap-2">
+            {/* Hlavička karty: počet produktov vľavo, tlačidlá vpravo (v jednom riadku, bez prekrývania). */}
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-[0.2em] text-[color:var(--ink)]">
+                Počet produktov pre reťazec <span>{loadedProductsList.length}</span>
+              </div>
               <div className="flex flex-wrap items-center justify-end gap-3">
                 {/* Prehľad čísel z GA4, Appodealu a Play — samostatná stránka. */}
                 <a title="Otvorí v novej karte prehľad appky: počet používateľov, reklamy a príjmy."
@@ -3174,14 +3178,8 @@ export default function Home() {
                 </select>
               </div>
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-[0.2em] text-[color:var(--ink)]">
-                Počet produktov pre reťazec <span>{loadedProductsList.length}</span>
-              </div>
-            </div>
 
-
-            <div className="mt-16 rounded-2xl border border-black/10 bg-[var(--surface)] px-4 py-3">
+            <div className="mt-5 rounded-2xl border border-black/10 bg-[var(--surface)] px-4 py-3">
               <div className="flex items-center justify-between gap-3">
                 <div className="text-xs font-semibold uppercase tracking-[0.2em] text-[color:var(--ink)]">
                   AI import PDF
