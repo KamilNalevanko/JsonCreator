@@ -3112,6 +3112,15 @@ export default function Home() {
                 >
                   📈 Prehľad appky
                 </a>
+                {/* Presnosť AI podľa obchodov (z opráv zákazníka). */}
+                <a
+                  href="/kvalita"
+                  target="_blank"
+                  rel="noopener"
+                  className="rounded-xl border border-black/10 bg-[var(--surface)] px-5 py-3 text-sm font-semibold text-[color:var(--ink)] outline-none transition hover:border-black/30"
+                >
+                  🎯 Kvalita AI
+                </a>
                 <button
                   type="button"
                   onClick={() => setShowNotifModal(true)}

@@ -27,6 +27,7 @@ import {
 } from "../../../../lib/normalize";
 import hierarchyData from "../../../../assets/hierarchia.json";
 import { placementId, splitPlacementId } from "../../../../lib/placementId";
+import { loadLearned, type Learned } from "./learned";
 import skLabels from "../../../../assets/langs/sk.json";
 import czLabels from "../../../../assets/langs/cs.json";
 import plLabels from "../../../../assets/langs/pl.json";
@@ -1170,6 +1171,8 @@ export async function POST(req: Request) {
     const shopKnownNames: string[] = [];
     // Pamäť zaradení krajiny (kam sa rovnaké produkty zaraďovali doteraz).
     let placementHistory: PlacementHistory | null = null;
+    // Učenie z opráv zákazníka v tomto obchode (ai_flyer_runs).
+    let learned: Learned = { prompt: "", renames: new Map(), runs: 0 };
     try {
       const supabaseUrl =
         process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
@@ -1238,6 +1241,16 @@ export async function POST(req: Request) {
               seenNames.add(key);
               pairs.push(`${r.name}→${placementId(r.placement, r.subcategory)}`);
             }
+          }
+        }
+
+        if (queryCountry && queryShop) {
+          try {
+            learned = await loadLearned(supabaseDb, queryCountry, queryShop);
+            if (learned.runs)
+              console.log(`[learn] ${learned.runs} letákov s opravami, ${learned.renames.size} naučených názvov, pokyny ${learned.prompt.length} znakov`);
+          } catch (e) {
+            console.error("[learn] Nepodarilo sa načítať opravy:", e);
           }
         }
 
@@ -1408,7 +1421,7 @@ Avoid these category mix-ups — judge by what the product physically IS, not by
 
 PLACEMENT LIST:
 ${PLACEMENTS_PROMPT}
-Use ONLY the key before ":". Dates may be null. "page" must match the page marker.${knownProductsPrompt}`;
+Use ONLY the key before ":". Dates may be null. "page" must match the page marker.${knownProductsPrompt}${learned.prompt}`;
 
     // Static instruction block — identical for every batch of this flyer. Kept in
     // a separate `system` message so OpenAI's automatic prompt caching reuses it
@@ -2955,6 +2968,19 @@ Return JSON: {"checks":[{"j":0,"found":true,"price_sale":"299,90","amount":"1","
         it.subcategoryKey = parent.subcategoryKey;
       } else if (pid.includes("@")) {
         it.placementKey = splitPlacementId(pid).placementKey;
+      }
+    }
+    // ─── Názvy, ktoré zákazník opakovane opravil (min. 2 letáky) ───
+    // Úplne na konci, aby to nijaký neskorší krok neprepísal späť.
+    if (learned.renames.size) {
+      const nk = (n: string) => n.normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase();
+      const map = new Map([...learned.renames].map(([a, b]) => [nk(a), b]));
+      for (const it of items) {
+        const to = map.get(nk(it.name || ""));
+        if (to && to !== it.name) {
+          console.log(`[learn] „${it.name}" → „${to}" (zákazník takto opravil v ≥2 letákoch)`);
+          it.name = to;
+        }
       }
     }
     const pricedItems = sortByReadingOrder(items.filter(hasPrice), (pageNum) => {
