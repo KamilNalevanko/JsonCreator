@@ -534,6 +534,7 @@ export default function Home() {
   // nemusel prechádzať celý leták (300+ produktov) — len to, čo treba overiť.
   const [aiOnlyFlagged, setAiOnlyFlagged] = useState(false);
   const [aiShowHelp, setAiShowHelp] = useState(false);
+  const [aiWarnDetail, setAiWarnDetail] = useState(false);
 
   // ── BLOKUJÚCA kontrola cien ────────────────────────────────────────────────
   // Celá mobilná appka stojí na jednotkovej cene (porovnávanie obchodov), takže
@@ -3289,13 +3290,50 @@ export default function Home() {
                   <div><b>⚠ Červený rámik hore „Strana X: AI načítala…“</b> — na strane je viac cien ako načítaných produktov. Zvyčajne sú to nepotraviny (drogéria, domácnosť), ktoré AI zámerne vynecháva; stačí stranu zbežne pozrieť.</div>
                 </div>
               ) : null}
-              {aiExtractError ? (
-                <div className="mt-2 space-y-1 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-sm leading-snug text-red-700">
-                  {aiExtractError.replace(/^⚠\s*/, "").split(" · ").map((w, k) => (
-                    <div key={k}>⚠ {w}</div>
-                  ))}
-                </div>
-              ) : null}
+              {aiExtractError ? (() => {
+                const parts = aiExtractError.replace(/^⚠\s*/, "").split(" · ").filter(Boolean);
+                // „Strana X: AI načítala…" = len upozornenie na možno neúplnú stranu.
+                const pageWarn = parts.filter((w) => /^Strana \d+: AI načítala/.test(w));
+                const other = parts.filter((w) => !pageWarn.includes(w));
+                const pages = pageWarn
+                  .map((w) => Number(w.match(/^Strana (\d+)/)?.[1]))
+                  .sort((a, b) => a - b);
+                return (
+                  <div className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm leading-snug text-amber-900">
+                    <div className="flex items-start gap-2">
+                      <div className="flex-1 space-y-1">
+                        {other.map((w, k) => (
+                          <div key={k} className="font-semibold text-red-700">⚠ {w}</div>
+                        ))}
+                        {pages.length ? (
+                          <div>
+                            ⚠ Na {pages.length === 1 ? "strane" : "stranách"} <b>{pages.join(", ")}</b> je viac cien ako načítaných produktov.
+                            Zvyčajne sú to nepotraviny, ktoré AI zámerne vynecháva — stačí stranu zbežne pozrieť, či nechýba potravina.
+                            {" "}
+                            <button type="button" onClick={() => setAiWarnDetail((v) => !v)} className="font-semibold underline">
+                              {aiWarnDetail ? "skryť podrobnosti" : "podrobnosti"}
+                            </button>
+                          </div>
+                        ) : null}
+                        {aiWarnDetail
+                          ? pageWarn
+                              .slice()
+                              .sort((a, b) => Number(a.match(/\d+/)?.[0]) - Number(b.match(/\d+/)?.[0]))
+                              .map((w, k) => <div key={k} className="pl-4 text-[13px]">• {w}</div>)
+                          : null}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => { setAiExtractError(""); setAiWarnDetail(false); }}
+                        title="Zavrieť upozornenie"
+                        className="shrink-0 rounded-full border border-black/20 px-3 py-1 text-sm font-semibold text-[color:var(--ink)] hover:bg-white"
+                      >
+                        ✕ Zavrieť
+                      </button>
+                    </div>
+                  </div>
+                );
+              })() : null}
               {/* Letáky na prezeranie — samostatný riadok, aby sa nemiešali
                   s AI importom cien. */}
               <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/[0.06] px-3 py-2">

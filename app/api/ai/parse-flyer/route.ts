@@ -277,6 +277,10 @@ function cleanProductName(
 // „2+1 zadarmo" s vytlačenou cenou za 1 ks pred akciou → skutočná cena za kus
 // (2 platené z 3 = cena × 2/3); „2x50%" (druhý za polovicu) = cena × 0,75.
 // Zákazník to inak prepočítaval ručne (hlavne poľské letáky).
+// Leták už vytlačil cenu za kus pri kúpe N ks (Tesco „1+1 zadarmo, cena za 1 ks
+// pri kúpe 2 ks" 0,75) → neprepočítavať druhýkrát (inak 0,38).
+const ALREADY_PER_PIECE =
+  /(cena\s+)?za\s+1\s+(ks|kus|szt|sztuk[eę]|opak)\.?\s+(plat[ií]\s+)?(pri|při|przy)\s+(k[uú]pe|koupi|zakupie)/i;
 function applyMultibuy(
   price: string,
   multibuy: unknown,
@@ -1042,13 +1046,22 @@ export async function POST(req: Request) {
     const unitPriceCount = (text: string) =>
       ((text || "").match(/\b\d+(?:[,.]\d+)?\s*(?:kg|g|l|ml|ks|m)\s*\d{1,3}[,.]\d{2}/gi) || [])
         .length;
+    // Percentuálna zľava („− 43 %", „-30%") býva jedna na dlaždicu. Tesco má
+    // na dlaždici 4–5 cien (Clubcard, bežná, 2× cena za kg) → real/2 dával
+    // 37 ponúk na strane so 16 → 20+ falošných „neúplných strán" a zbytočné
+    // druhé čítanie.
+    const percentBadgeCount = (text: string) =>
+      ((text || "").match(/[−–-]\s?\d{1,2}\s?%/g) || []).length;
     const estimateOfferCount = (text: string) => {
       const real = realPriceCount(text);
       if (placeholderPriceCount(text) >= 5) {
         // šablónový layout (Penny) — jednotkové ceny sú najpresnejší signál
         return Math.max(unitPriceCount(text), Math.round(real / 4));
       }
-      return Math.round(real / 2);
+      const half = Math.round(real / 2);
+      const pct = percentBadgeCount(text);
+      if (pct >= 4 && pct < half) return Math.max(pct, Math.round(real / 5));
+      return half;
     };
 
     const batches: {
@@ -1343,6 +1356,8 @@ PRICES:
 - NEVER use as "price_sale" the small reference prices printed at the END of the product description or next to a "▼" mark: "Nejnižší cena za posledních 30 dní", "najnižšia cena za posledných 30 dní", "Najniższa cena z 30 dni", "naposledy", "předchozí / původní cena", "poprzednia cena", "cena przed obniżką", "BEZ APLIKACE" / "bez karty" price (when an app/card price is the big one). Penny and Albert print such a number as the last line under the description (e.g. "• vybrané druhy • ▼ 149,90 Kč") — it is NOT the offer price. "price_sale" is the BIG number in the highlighted price tag of the tile.
 - MULTI-BUY ("2+1 zdarma", "1+1 zadarmo", "2+1 GRATIS", "3 za 2", "kup 2 zapłać za 1", "druhý za polovicu", "drugi produkt -50%", "2. kus -50 %"): if the big printed price is the normal price of ONE piece (the flyer does NOT print an already recalculated per-piece price), put that printed single price into "price_sale" and set "multibuy": "N+M" (N paid + M free, e.g. "2+1", "1+1", "6+2"; "3 za 2" = "2+1").
 - SECOND-PIECE deals ("-80% NA CO DRUGI PRODUKT", "cena za co drugą szt.", "druhý kus za 1,39", "2. ks -50 %"): put the REGULAR single price ("cena regularna /szt.", "bežná cena") into "price_sale" and set "multibuy": "2nd:<price of the second piece>" (e.g. regular 6,99 and "1,39 cena za co drugą szt." → price_sale "6,99", multibuy "2nd:1,39"). If only the percentage is printed, use "2nd:-50%". If the flyer already prints the effective per-piece price under the deal (e.g. "cena za 1 ks pri kúpe 2 ks", "1,55 € za 1 ks pri kúpe 2"), use that price and leave "multibuy" "". Otherwise "multibuy" is "".
+- "X zł/szt. przy zakupie 2 szt." / "przy zakupie 3 szt." / "przy zakupie 4-paka" / "pri kúpe 2 ks" next to the BIG price = that big price IS ALREADY the per-piece price when buying that many (Auchan, Stokrotka, Carrefour). price_sale = that big price, "multibuy" "", put "przy zakupie 2 szt." into note. This is NOT a second-piece deal and NOT N+M. The smaller "Przy zakupie 1 szt.: 13,99 zł" is the single-piece price — never use it.
+- A deal with NO real price printed ("5+5 po groszu", "druhý za 1 cent", only a percentage badge without any price) → skip the product unless a normal price is printed for it.
 - Write "price_sale" as a plain number with a decimal comma (e.g. "1,49"), WITHOUT a currency sign (no €, Kč, zł).
 - Copy the price EXACTLY as printed on that offer. If you cannot clearly read it, leave it "" — an empty price is better than an estimated one. Never invent prices.
 
@@ -1365,7 +1380,7 @@ FOOD vs NON-FOOD (language-independent — judge by what the product actually is
 - This catalogue keeps ONLY human food, drinks and alcohol.
 - For EVERY product you output, set "food": true if it is edible human food / drink / alcohol, otherwise "food": false.
 - Non-food (food=false) includes e.g.: pet food, cosmetics, hygiene & oral care, cleaning/laundry, paper goods, flowers/plants, clothing & footwear, toys, electronics & appliances, cookware/dishes, tools, garden, stationery.
-- You MAY skip obvious non-food entirely to save effort, but if you do include such an item you MUST mark it food=false. When in doubt about edibility, set food=false.
+- Non-food items: list them SHORT, only {"name": "...", "page": N, "food": false} (no other fields) — the editor uses them only to know the page was read completely. When in doubt about edibility, set food=false.
 
 CLASSIFY ("placementKey" from the list): classify by the product, not the brand. Use an exact placement if it exists, else a clearly-matching broader one. Do not map unknown items to unrelated ones. Empty is better than confidently wrong, but do classify common items when a reasonable placement exists.
 Avoid these category mix-ups — judge by what the product physically IS, not by a loosely similar word:
@@ -2141,6 +2156,27 @@ CRITICAL: never invent products and never output a variant that is not printed (
       );
     }
 
+    // Tesco: „Cena 0,41 € za 1 ks platí pri kúpe 6 ks · 4 + 2 zadarmo" — veľká
+    // cena JE už cena za kus → multibuy sa neprepočítava (inak 0,27).
+    const pageTextByNum = new Map(pageImages.map((pg) => [pg.pageNum, pg.fullTextData || pg.textData || ""]));
+    const printedPerPiece = (item: Product) => {
+      const price = normalizePrice(item.price_sale);
+      const txt = item.page != null ? pageTextByNum.get(item.page) || "" : "";
+      if (!price || !txt) return false;
+      const esc = price.replace(/[.,]/g, "[.,]");
+      return new RegExp(`${esc}\\s*(?:€|Kč|zł)?\\s*za\\s+1\\s+(?:ks|kus|szt\\.?)\\s+(?:plat[ií]\\s+)?(?:pri|při|przy)\\s+(?:k[uú]pe|koupi|zakupie)`, "i").test(txt);
+    };
+    const mbFor = (item: Product) =>
+      item.multibuy && (ALREADY_PER_PIECE.test(item.note || "") || printedPerPiece(item)) ? "" : item.multibuy;
+    // AI občas zapíše „2nd:3,99" / „2+1" do poznámky namiesto do multibuy.
+    for (const item of foodDeduped as Product[]) {
+      if (item.multibuy || !item.note) continue;
+      const m = item.note.match(/(?:^|[\s;,])(2nd:\s*-?\d+(?:[.,]\d+)?\s*%?)(?=$|[\s;,])/i);
+      if (m) {
+        item.multibuy = m[1].replace(/\s+/g, "");
+        item.note = item.note.replace(m[1], "").replace(/^[\s;,]+|[\s;,]+$/g, "").replace(/[;,]\s*[;,]/g, ";");
+      }
+    }
     const items = foodDeduped.map((item: Product) => {
       let pk = item.placementKey || "";
       // Validate placementKey — clear invalid ones so reclassification can fix them
@@ -2177,12 +2213,12 @@ CRITICAL: never invent products and never output a variant that is not printed (
         name: capitalizeFirst(moved.name),
         amount: normalized.amount,
         unit: normalized.unit,
-        price_sale: applyMultibuy(normalizePrice(item.price_sale), item.multibuy).price,
+        price_sale: applyMultibuy(normalizePrice(item.price_sale), mbFor(item)).price,
         // Regular (crossed-out) price is no longer extracted — the AI only reads
         // the sale price. The field stays in the shape for editor/DB compatibility.
         price_regular: "",
-        note: applyMultibuy(normalizePrice(item.price_sale), item.multibuy).note
-          ? appendNote(moved.note, applyMultibuy(normalizePrice(item.price_sale), item.multibuy, lang).note)
+        note: applyMultibuy(normalizePrice(item.price_sale), mbFor(item)).note
+          ? appendNote(moved.note, applyMultibuy(normalizePrice(item.price_sale), mbFor(item), lang).note)
           : moved.note,
         date_from: dates.date_from,
         date_to: dates.date_to,
@@ -2205,6 +2241,14 @@ CRITICAL: never invent products and never output a variant that is not printed (
         historyTotal: 0,
         aiPlacementKey: "",
       };
+    }).filter((it) => {
+      // „5+5 po groszu": AI vymyslí cenu 0,01 — skutočná cena v letáku nie je.
+      const n = Number(String(it.price_sale || "").replace(",", "."));
+      if (it.price_sale && n > 0 && n < 0.05) {
+        console.log(`[price] Vyradené (cena ${it.price_sale}): ${it.name}`);
+        return false;
+      }
+      return true;
     });
 
     // ─── Pamäť zaradení ───
