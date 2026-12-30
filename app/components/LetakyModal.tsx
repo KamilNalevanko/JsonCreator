@@ -16,6 +16,8 @@ type Flyer = {
   dateFrom: string | null;
   dateTo: string | null;
   uploadedAt: string;
+  /** Naplánované zverejnenie — v appke ešte nie je. */
+  publishAt?: string;
   cover: string;
 };
 
@@ -169,6 +171,9 @@ export default function LetakyModal({ onClose }: { onClose: () => void }) {
                     <div className="mb-2 text-[11px] text-[color:var(--muted)]">
                       {f.pages} strán
                       {isExpired(f) ? " · po platnosti" : ""}
+                      {f.publishAt && new Date(f.publishAt).getTime() > Date.now()
+                        ? ` · ⏰ zobrazí sa ${new Date(f.publishAt).toLocaleString("sk-SK", { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" })}`
+                        : ""}
                     </div>
                     <button
                       type="button"

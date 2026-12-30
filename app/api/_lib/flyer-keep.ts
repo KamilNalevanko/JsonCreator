@@ -27,6 +27,8 @@ export type FlyerEntry = {
   dateTo: string | null;
   uploadedAt: string;
   keepUntil?: string;
+  /** Naplánované zverejnenie (ISO) — kým nenastane, leták je v `scheduled`. */
+  publishAt?: string;
 };
 
 type PageRef = { from: string; to: string };

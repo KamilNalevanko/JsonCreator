@@ -48,6 +48,18 @@ export async function POST(req: Request) {
     const shop = sanitize((form.get("shop") || "").toString());
     const dateFrom = (form.get("date_from") || "").toString().trim();
     const dateTo = (form.get("date_to") || "").toString().trim();
+    // Naplánované zverejnenie: strany sa nahrajú hneď, ale do appky (pole
+    // `flyers` v indexe) leták pridá až Supabase funkcia scheduled-push v
+    // zadaný čas. Dovtedy leží v `scheduled` — staršie appky ho nevidia.
+    const publishAtRaw = (form.get("publish_at") || "").toString().trim();
+    const publishAtDate = publishAtRaw ? new Date(publishAtRaw) : null;
+    if (publishAtDate && Number.isNaN(publishAtDate.getTime())) {
+      return NextResponse.json({ ok: false, error: "Neplatný čas nahratia letáka." }, { status: 400 });
+    }
+    const publishAt =
+      publishAtDate && publishAtDate.getTime() > Date.now() + 60_000
+        ? publishAtDate.toISOString()
+        : null;
 
     if (!(file instanceof Blob)) {
       return NextResponse.json(
@@ -88,6 +100,7 @@ export async function POST(req: Request) {
     // Doterajší index načítame HNEĎ — kvôli kontrole duplicity a preto, aby
     // sme zbytočne nerenderovali 70 strán a až potom zistili problém.
     let existing: FlyerEntry[] = [];
+    let scheduled: FlyerEntry[] = [];
     let oldText: string | null;
     try {
       oldText = await readFlyerText(`${base}/index.json`);
@@ -103,6 +116,9 @@ export async function POST(req: Request) {
     try {
       if (oldText) {
         const parsed = JSON.parse(oldText);
+        if (Array.isArray(parsed?.scheduled)) {
+          scheduled = parsed.scheduled as FlyerEntry[];
+        }
         if (Array.isArray(parsed?.flyers)) {
           existing = parsed.flyers as FlyerEntry[];
         } else if (parsed?.flyerId) {
@@ -122,7 +138,7 @@ export async function POST(req: Request) {
       /* prvý leták pre tento obchod */
     }
 
-    const duplicate = existing.find(
+    const duplicate = [...existing, ...scheduled].find(
       (f) => f.dateFrom === dateFrom && f.dateTo === dateTo,
     );
     if (duplicate) {
@@ -179,16 +195,18 @@ export async function POST(req: Request) {
       uploaded.push(path);
     }
 
-    const flyers: FlyerEntry[] = [
-      {
-        id: flyerId,
-        pages: pageCount,
-        dateFrom: dateFrom || null,
-        dateTo: dateTo || null,
-        uploadedAt: new Date().toISOString(),
-      },
-      ...existing.filter((f) => f.id !== flyerId),
-    ];
+    const newEntry: FlyerEntry = {
+      id: flyerId,
+      pages: pageCount,
+      dateFrom: dateFrom || null,
+      dateTo: dateTo || null,
+      uploadedAt: publishAt || new Date().toISOString(),
+      ...(publishAt ? { publishAt } : {}),
+    };
+    if (publishAt) scheduled = [...scheduled.filter((f) => f.id !== flyerId), newEntry];
+    const flyers: FlyerEntry[] = publishAt
+      ? existing.filter((f) => f.id !== flyerId)
+      : [newEntry, ...existing.filter((f) => f.id !== flyerId)];
 
     // Čo vyhodiť, keď je letákov priveľa.
     //
@@ -240,6 +258,7 @@ export async function POST(req: Request) {
         f.keepUntil === "9999-12-31" ? { ...f, keepUntil: undefined } : f,
       ),
       width: TARGET_WIDTH,
+      ...(scheduled.length ? { scheduled } : {}),
     };
     try {
       await putFlyerObject(
@@ -266,6 +285,7 @@ export async function POST(req: Request) {
     return NextResponse.json({
       ok: true,
       flyerId,
+      publishAt,
       pages: pageCount,
       uploaded: uploaded.length,
       removedOldPages: removed,

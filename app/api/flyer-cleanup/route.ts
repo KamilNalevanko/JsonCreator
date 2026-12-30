@@ -83,10 +83,12 @@ export async function POST(req: Request) {
 
         let flyers: FlyerEntry[] = [];
         let width: number | undefined;
+        let scheduled: FlyerEntry[] = [];
         try {
           const parsed = JSON.parse(text);
           if (Array.isArray(parsed?.flyers)) flyers = parsed.flyers;
           if (typeof parsed?.width === "number") width = parsed.width;
+          if (Array.isArray(parsed?.scheduled)) scheduled = parsed.scheduled;
         } catch {
           continue;
         }
@@ -123,7 +125,11 @@ export async function POST(req: Request) {
           const rel = key.slice(base.length + 1);
           const folder = rel.split("/")[0];
           if (!folder || folder === "index.json") continue;
-          if (!keepIds.has(folder) && !flyers.some((f) => f.id === folder)) {
+          if (
+            !keepIds.has(folder) &&
+            !flyers.some((f) => f.id === folder) &&
+            !scheduled.some((f) => f.id === folder) // naplánovaný leták nie je sirota
+          ) {
             orphanIds.add(folder);
           }
         }
@@ -143,7 +149,7 @@ export async function POST(req: Request) {
           if (keepChanged && !dryRun) {
             await putFlyerObject(
               `${base}/index.json`,
-              JSON.stringify({ flyers: finalKeep, width }, null, 2),
+              JSON.stringify({ flyers: finalKeep, width, ...(scheduled.length ? { scheduled } : {}) }, null, 2),
               "application/json",
             );
           }
@@ -160,7 +166,7 @@ export async function POST(req: Request) {
         if (!dryRun && (dropped.length || ghostIds.length || keepChanged)) {
           await putFlyerObject(
             `${base}/index.json`,
-            JSON.stringify({ flyers: finalKeep, width }, null, 2),
+            JSON.stringify({ flyers: finalKeep, width, ...(scheduled.length ? { scheduled } : {}) }, null, 2),
             "application/json",
           );
         }

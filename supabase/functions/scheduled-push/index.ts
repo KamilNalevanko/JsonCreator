@@ -6,11 +6,14 @@
 //
 // Secrets (Supabase → Edge Functions → scheduled-push → Secrets):
 //   FIREBASE_SERVICE_ACCOUNT = celý JSON service account kľúča
+//   R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET
+//     = úložisko letákov (naplánované zverejnenie letáku z editora)
 //   (SUPABASE_URL a SUPABASE_SERVICE_ROLE_KEY sú dostupné automaticky)
 //
 // Deploy:  supabase functions deploy scheduled-push --no-verify-jwt
 // ===========================================================================
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { AwsClient } from "https://esm.sh/aws4fetch@1.0.20";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_ROLE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -176,6 +179,51 @@ async function sendToTokens(
   };
 }
 
+// ---- Naplánované zverejnenie letáku -----------------------------------------
+// Editor nahrá strany na R2 hneď, ale leták dá do `scheduled` v index.json
+// (appka číta len `flyers`). V čase upozornenia ho tu presunieme do `flyers`.
+const R2 = {
+  account: Deno.env.get("R2_ACCOUNT_ID") ?? "",
+  key: Deno.env.get("R2_ACCESS_KEY_ID") ?? "",
+  secret: Deno.env.get("R2_SECRET_ACCESS_KEY") ?? "",
+  bucket: Deno.env.get("R2_BUCKET") || "cap-letaky",
+};
+const r2 = R2.account && R2.key && R2.secret
+  ? new AwsClient({ accessKeyId: R2.key, secretAccessKey: R2.secret, service: "s3", region: "auto" })
+  : null;
+const r2Url = (path: string) =>
+  `https://${R2.account}.r2.cloudflarestorage.com/${R2.bucket}/${path}`;
+
+/** "published" | "missing" (leták medzitým zmazaný) | vyhodí chybu (skúsi sa o minútu). */
+async function publishScheduledFlyer(country: string, shop: string, flyerId: string): Promise<"published" | "missing"> {
+  if (!r2) throw new Error("Chýbajú R2 kľúče v Secrets funkcie scheduled-push.");
+  const path = `letaky/${country}/${shop}/index.json`;
+  const res = await r2.fetch(r2Url(path));
+  if (res.status === 404) return "missing";
+  if (!res.ok) throw new Error(`R2 čítanie ${res.status}`);
+  const index = await res.json();
+  const flyers: Record<string, unknown>[] = Array.isArray(index?.flyers) ? index.flyers : [];
+  const scheduled: Record<string, unknown>[] = Array.isArray(index?.scheduled) ? index.scheduled : [];
+  if (flyers.some((f) => f.id === flyerId)) return "published"; // už je zverejnený
+  const entry = scheduled.find((f) => f.id === flyerId);
+  if (!entry) return "missing";
+  const rest = scheduled.filter((f) => f.id !== flyerId);
+  const { publishAt: _p, ...clean } = entry;
+  const next: Record<string, unknown> = {
+    ...index,
+    flyers: [{ ...clean, uploadedAt: new Date().toISOString() }, ...flyers],
+  };
+  if (rest.length) next.scheduled = rest;
+  else delete next.scheduled;
+  const put = await r2.fetch(r2Url(path), {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=300" },
+    body: JSON.stringify(next, null, 2),
+  });
+  if (!put.ok) throw new Error(`R2 zápis ${put.status}`);
+  return "published";
+}
+
 // deno-lint-ignore no-explicit-any
 Deno.serve(async () => {
   try {
@@ -215,6 +263,28 @@ Deno.serve(async () => {
         ? { token: String(row.token) }
         : { condition };
       const flyerShop = !row.token && data.type === "flyer" ? data.shop : "";
+
+      // Naplánovaný leták: najprv ho zverejniť, až potom upozorniť.
+      const flyerId = typeof d.flyerId === "string" ? d.flyerId : "";
+      if (flyerShop && flyerId) {
+        const flyerCountry = String(d.flyerCountry || (country === "cs" ? "cz" : country));
+        let pub: "published" | "missing";
+        try {
+          pub = await publishScheduledFlyer(flyerCountry, flyerShop, flyerId);
+        } catch (e) {
+          // Nechá sa na ďalšiu minútu (sent ostáva false), chyba sa zapíše.
+          await sb.from("scheduled_notifications").update({ error: `Zverejnenie letáku: ${String(e)}`.slice(0, 500) }).eq("id", row.id);
+          continue;
+        }
+        if (pub === "missing") {
+          await sb.from("scheduled_notifications").update({
+            sent: true,
+            sent_at: new Date().toISOString(),
+            error: "Leták medzitým zmazaný — upozornenie sa neposlalo.",
+          }).eq("id", row.id);
+          continue;
+        }
+      }
 
       let result: { ok: boolean; error?: string };
       let flyerRecipients = 0;

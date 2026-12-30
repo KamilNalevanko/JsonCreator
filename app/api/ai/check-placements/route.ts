@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { createClient } from "@supabase/supabase-js";
+import { normalizeNameKey } from "../../../../lib/normalize";
 import hierarchyData from "../../../../assets/hierarchia.json";
 import skLabels from "../../../../assets/langs/sk.json";
 import czLabels from "../../../../assets/langs/cs.json";
@@ -22,6 +24,8 @@ type InItem = {
   unit?: string;
   placementKey?: string;
   subcategoryKey?: string;
+  /** Ako bol rovnaký produkt zaradený doteraz v databáze (doplní server). */
+  history?: string;
 };
 
 const LABELS: Record<string, Record<string, string>> = {
@@ -67,6 +71,7 @@ Read the WHOLE product: name AND note AND amount. Typical mistakes to catch:
 - cheese type: fresh mozzarella (balls in brine, typically 100–250 g, also "mini"/"perličky"), burrata, cottage, lučina, feta = SOFT cheese ("Mäkké a tavené syry"), even though a "Mozarella" placement also exists under hard cheeses — that one is ONLY for block/grated pizza mozzarella; eidam, gouda, ementál = hard;
 - wrong animal: chicken ("kurča", "kuracie", "kurczak") placed under pork/beef (e.g. "bravčová panenka"); pork under poultry etc.;
 - drink/food type mismatch (juice vs. syrup, beer vs. cider, yogurt vs. dessert, …).
+- "history" (when present) = how the store owner placed this SAME product in earlier flyers, with counts. It is strong evidence: if the current placement matches the dominant history, do NOT report it unless the name clearly contradicts it. If the current placement differs from a clear history majority, report it and suggest the history placement (unless history is obviously wrong for the name).
 Do NOT nitpick: if the placement is acceptable or only a borderline choice, do not report it. When unsure, do not report. Never report products just because the name is in Czech or Polish.
 
 For each wrong product return: "i" (its index), "problem" = a short reason in SLOVAK (max ~12 words, mention the decisive word, e.g. "v názve je „údené“, ale je v čerstvej krkovičke"), and "suggest" = the best placement key from the list below (the part before ":"), or "" if none fits.
@@ -93,6 +98,7 @@ async function callModel(items: InItem[]) {
       placement: it.placementKey
         ? SUB_PATHS[`${it.subcategoryKey || ""}|${it.placementKey}`] || PATHS[it.placementKey] || it.placementKey
         : "(none)",
+      ...(it.history ? { history: it.history } : {}),
     }),
   );
   const res = await fetch(`${supabaseUrl.replace(/\/$/, "")}/functions/v1/${fn}`, {
@@ -120,11 +126,52 @@ async function callModel(items: InItem[]) {
   return { issues: parsed.issues || [], usage: data.usage };
 }
 
+// Databáza ako učiteľ: rovnaký produkt (name_key) vo VŠETKÝCH obchodoch krajiny
+// → ako ho zákazník doteraz zaraďoval. Pri chybe sa kontrola robí bez histórie.
+async function attachHistory(items: InItem[], country: string) {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !key || !["sk", "cz", "pl"].includes(country)) return;
+  try {
+    const db = createClient(url, key);
+    const keys = [...new Set(items.map((it) => normalizeNameKey(it.name)).filter(Boolean))];
+    const votes = new Map<string, Map<string, number>>();
+    for (let k = 0; k < keys.length; k += 150) {
+      const { data, error } = await db
+        .from("master_products_v2")
+        .select("name_key,subcategory,placement")
+        .eq("country", country)
+        .in("name_key", keys.slice(k, k + 150))
+        .limit(5000);
+      if (error) return;
+      for (const r of data || []) {
+        if (!r.placement) continue;
+        const m = votes.get(r.name_key) || new Map<string, number>();
+        const pk = `${r.subcategory || ""}|${r.placement}`;
+        m.set(pk, (m.get(pk) || 0) + 1);
+        votes.set(r.name_key, m);
+      }
+    }
+    for (const it of items) {
+      const m = votes.get(normalizeNameKey(it.name));
+      if (!m) continue;
+      it.history = [...m.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3)
+        .map(([pk, n]) => `${SUB_PATHS[pk] || PATHS[pk.split("|")[1]] || pk} (${n}×)`)
+        .join("; ");
+    }
+  } catch {
+    /* bez histórie */
+  }
+}
+
 export async function POST(req: Request) {
   try {
-    const body = (await req.json().catch(() => ({}))) as { items?: InItem[] };
+    const body = (await req.json().catch(() => ({}))) as { items?: InItem[]; country?: string };
     const items = (body.items || []).filter((it) => it && typeof it.i === "number" && (it.name || "").trim());
     if (!items.length) return NextResponse.json({ ok: true, issues: [] });
+    await attachHistory(items, String(body.country || "").toLowerCase());
     const CHUNK = 60;
     const chunks: InItem[][] = [];
     for (let k = 0; k < items.length; k += CHUNK) chunks.push(items.slice(k, k + CHUNK));

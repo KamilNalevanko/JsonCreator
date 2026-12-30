@@ -144,7 +144,9 @@ export async function POST(req: Request) {
           country: country === "cs" ? "cz" : country,
           title: t.title(name),
           message: bodyText,
-          data: { type: "flyer", shop },
+          // flyerId = naplánované zverejnenie: scheduled-push leták najprv
+          // presunie do appky (index na R2), až potom pošle upozornenie.
+          data: { type: "flyer", shop, ...(body?.flyerId ? { flyerId: String(body.flyerId), flyerCountry: country === "cs" ? "cz" : country } : {}) },
           send_at: when.toISOString(),
         }),
       });

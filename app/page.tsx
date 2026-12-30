@@ -533,6 +533,7 @@ export default function Home() {
   // „Len na kontrolu": skryje riadky bez akéhokoľvek upozornenia, aby zákazník
   // nemusel prechádzať celý leták (300+ produktov) — len to, čo treba overiť.
   const [aiOnlyFlagged, setAiOnlyFlagged] = useState(false);
+  const [aiShowHelp, setAiShowHelp] = useState(false);
 
   // ── BLOKUJÚCA kontrola cien ────────────────────────────────────────────────
   // Celá mobilná appka stojí na jednotkovej cene (porovnávanie obchodov), takže
@@ -1074,6 +1075,13 @@ export default function Home() {
       fd.append("shop", aiShop);
       fd.append("date_from", flyerDateFrom);
       fd.append("date_to", flyerDateTo);
+      const publishIso = flyerNotifyAt ? new Date(flyerNotifyAt).toISOString() : "";
+      if (publishIso && new Date(publishIso).getTime() < Date.now() - 60_000) {
+        setFlyerUploadMsg({ ok: false, text: "Čas nahratia letáku je v minulosti — oprav ho alebo ho zruš (leták pôjde hneď)." });
+        setIsFlyerUploading(false);
+        return;
+      }
+      if (publishIso) fd.append("publish_at", publishIso);
       const res = await fetch("/api/flyer-pages", { method: "POST", body: fd });
       const json = await res.json().catch(() => ({}));
       if (json?.ok) {
@@ -1089,22 +1097,29 @@ export default function Home() {
               shop: aiShop,
               dateFrom: flyerDateFrom,
               dateTo: flyerDateTo,
-              // Prázdne = hneď; inak naplánované (odošle server aj pri vypnutom PC).
-              sendAt: flyerNotifyAt ? new Date(flyerNotifyAt).toISOString() : undefined,
+              // Prázdne = hneď; inak leták AJ upozornenie v zadaný čas (urobí to
+              // server, PC môže byť vypnuté).
+              sendAt: json.publishAt || undefined,
+              flyerId: json.publishAt ? json.flyerId : undefined,
             }),
           });
           const njson = await nres.json().catch(() => ({}));
+          const when = (iso: string) => new Date(iso).toLocaleString("sk-SK", { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
           notifyNote = njson?.error
-            ? ` — upozornenie sa neposlalo: ${njson.error}`
+            ? json.publishAt
+              ? ` — ⛔ NAPLÁNOVANIE ZLYHALO, leták sa sám nezverejní: ${njson.error}. Zmaž ho v „Letáky v appke“ a nahraj znova.`
+              : ` — upozornenie sa neposlalo: ${njson.error}`
             : njson?.scheduled
-            ? ` — upozornenie naplánované na ${new Date(njson.send_at).toLocaleString("sk-SK", { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" })}`
+            ? ` — leták sa v appke zobrazí a upozornenie príde ${when(njson.send_at)}`
             : ` — upozornenie poslané ${njson?.sent ?? 0} používateľom`;
         } catch (e) {
-          notifyNote = ` — upozornenie sa neposlalo: ${e instanceof Error ? e.message : String(e)}`;
+          notifyNote = json.publishAt
+            ? ` — ⛔ NAPLÁNOVANIE ZLYHALO, leták sa sám nezverejní: ${e instanceof Error ? e.message : String(e)}. Zmaž ho v „Letáky v appke“ a nahraj znova.`
+            : ` — upozornenie sa neposlalo: ${e instanceof Error ? e.message : String(e)}`;
         }
         setFlyerUploadMsg({
           ok: true,
-          text: `Leták nahraný ✅ ${json.pages} strán` +
+          text: (json.publishAt ? `Leták pripravený ⏰ ${json.pages} strán` : `Leták nahraný ✅ ${json.pages} strán`) +
             (json.removedOldPages ? ` (starý zmazaný)` : "") +
             notifyNote,
         });
@@ -1305,6 +1320,7 @@ export default function Home() {
             placementKey: it.placementKey,
             subcategoryKey: it.subcategoryKey,
           })),
+          country: aiCountry,
         }),
       });
       const json = await res.json().catch(() => ({}));
@@ -3239,7 +3255,7 @@ export default function Home() {
                     onClick={handleAiCheck}
                     disabled={isAiChecking || isAiExtracting}
                     title="AI prejde zoznam a označí zjavne zlé zaradenia (napr. údené mäso v čerstvom, šunka v šunkovej saláme) s návrhom opravy"
-                    className="rounded-full bg-violet-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:brightness-110 disabled:opacity-50"
+                    className="rounded-full bg-violet-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:brightness-110 disabled:opacity-50"
                   >
                     {isAiChecking ? "Kontrolujem…" : "🔎 Skontrolovať zaradenia"}
                   </button>
@@ -3250,11 +3266,35 @@ export default function Home() {
                   <span className="text-xs font-medium tabular-nums text-[color:var(--ink)]">⏱ analýza trvala {Math.floor(aiElapsedSec / 60)}:{String(aiElapsedSec % 60).padStart(2, "0")}</span>
                 ) : null}
                 {aiExtractStatus ? (
-                  <span className="text-xs font-medium text-[color:var(--ink)]">{aiExtractStatus}</span>
+                  <span className="text-sm font-medium text-[color:var(--ink)]">{aiExtractStatus}</span>
+                ) : null}
+                {aiExtracted.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setAiShowHelp((v) => !v)}
+                    className="rounded-full border border-black/25 px-3 py-1.5 text-sm font-semibold text-[color:var(--ink)] hover:border-black/50"
+                  >
+                    {aiShowHelp ? "✕ Skryť vysvetlivky" : "❓ Čo znamenajú farby a tlačidlá"}
+                  </button>
                 ) : null}
               </div>
+              {aiShowHelp && aiExtracted.length > 0 ? (
+                <div className="mt-2 space-y-1.5 rounded-xl border border-black/15 bg-[var(--surface)] px-4 py-3 text-sm leading-relaxed text-[color:var(--ink)]">
+                  <div><b>🔎 Skontrolovať zaradenia</b> — AI prejde celý zoznam a porovná každý produkt s tým, kam ste ho (alebo rovnaký produkt) doteraz zaraďovali v databáze. Zlé zaradenia označí <b className="text-violet-700">fialovo</b> s návrhom; návrh sa použije jedným klikom. Sama nič nemení.</div>
+                  <div><b>👁 Len na kontrolu</b> — skryje produkty, ktoré sú v poriadku, a ukáže len tie, ktoré treba pozrieť. Skryté produkty sa nahrajú tiež, nič sa nemaže.</div>
+                  <div><span className="rounded bg-red-600 px-1.5 font-bold text-white">červený</span> — zlá alebo chýbajúca cena či množstvo, duplicita alebo zlý dátum. Kým sa neopraví, leták sa nedá nahrať.</div>
+                  <div><span className="rounded border-2 border-dashed border-amber-500 bg-amber-50 px-1.5 font-semibold text-amber-800">žltý prerušovaný</span> — produkt nemá zaradenie. Nahrá sa, ale v appke sa ukáže až po doplnení zaradenia.</div>
+                  <div><span className="rounded border-2 border-violet-500 bg-violet-50 px-1.5 font-semibold text-violet-800">fialový</span> — AI kontrola našla podozrivé zaradenie.</div>
+                  <div><span className="rounded border-2 border-sky-500 px-1.5 font-semibold text-sky-800">modrý</span> — produkt, ktorý práve upravujete (nie je to chyba).</div>
+                  <div><b>⚠ Červený rámik hore „Strana X: AI načítala…“</b> — na strane je viac cien ako načítaných produktov. Zvyčajne sú to nepotraviny (drogéria, domácnosť), ktoré AI zámerne vynecháva; stačí stranu zbežne pozrieť.</div>
+                </div>
+              ) : null}
               {aiExtractError ? (
-                <div className="mt-2 text-xs text-red-600">{aiExtractError}</div>
+                <div className="mt-2 space-y-1 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-sm leading-snug text-red-700">
+                  {aiExtractError.replace(/^⚠\s*/, "").split(" · ").map((w, k) => (
+                    <div key={k}>⚠ {w}</div>
+                  ))}
+                </div>
               ) : null}
               {/* Letáky na prezeranie — samostatný riadok, aby sa nemiešali
                   s AI importom cien. */}
@@ -3310,24 +3350,23 @@ export default function Home() {
                 </label>
                 <div
                   className="flex flex-col gap-1 text-xs text-[color:var(--ink)]"
-                  title="Leták sa do appky nahrá vždy hneď. Tu sa dá oneskoriť len notifikácia ľuďom (napr. na večer, keď ľudia viac pozerajú)."
                 >
-                  <label className="flex items-center gap-2 font-semibold">
-                    🔔 Čas notifikácie ľuďom:
+                  <label className="flex items-center gap-2 text-sm font-semibold">
+                    📅 Čas a dátum nahratia letáku:
                     <input
                       type="datetime-local"
                       value={flyerNotifyAt}
                       onChange={(e) => setFlyerNotifyAt(e.target.value)}
-                      className="rounded-xl border border-black/10 bg-[var(--surface)] px-2 py-1.5 text-xs text-[color:var(--ink)] shadow-sm outline-none"
+                      className="rounded-xl border border-black/10 bg-[var(--surface)] px-2 py-1.5 text-sm text-[color:var(--ink)] shadow-sm outline-none"
                     />
                     {flyerNotifyAt && (
-                      <button type="button" onClick={() => setFlyerNotifyAt("")} className="rounded-full border border-black/15 px-2 py-0.5 text-[10px] font-semibold hover:border-black/40">zrušiť čas</button>
+                      <button type="button" onClick={() => setFlyerNotifyAt("")} className="rounded-full border border-black/15 px-3 py-1 text-sm font-semibold hover:border-black/40">zrušiť čas</button>
                     )}
                   </label>
-                  <span className="text-[10px] font-medium text-[color:var(--muted)]">
+                  <span className="text-sm font-medium text-[color:var(--ink)]">
                     {flyerNotifyAt
-                      ? `Leták bude v appke hneď, notifikácia príde ${new Date(flyerNotifyAt).toLocaleString("sk-SK", { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" })}.`
-                      : "Nevyplnené = leták aj notifikácia idú hneď po nahratí. Leták sa nahrá vždy hneď, čas mení len notifikáciu."}
+                      ? `Leták sa ľuďom v appke zobrazí ${new Date(flyerNotifyAt).toLocaleString("sk-SK", { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" })} a v tej chvíli príde aj upozornenie. Počítač môže byť vypnutý.`
+                      : "Nevyplnené = leták sa zobrazí hneď po nahratí a hneď príde aj upozornenie."}
                   </span>
                 </div>
                 <button
@@ -3365,7 +3404,7 @@ export default function Home() {
                 </button>
                 {flyerUploadMsg ? (
                   <span
-                    className={`text-xs font-medium ${flyerUploadMsg.ok ? "text-emerald-600" : "text-red-600"}`}
+                    className={`text-sm font-semibold ${flyerUploadMsg.ok ? "text-emerald-600" : "text-red-600"}`}
                   >
                     {flyerUploadMsg.text}
                   </span>
@@ -3389,7 +3428,7 @@ export default function Home() {
                     type="button"
                     onClick={() => setAiOnlyFlagged((v) => !v)}
                     title="Zobrazí len produkty s upozornením (cena, duplicita, zaradenie, dátum, prepočet akcie, kontrola AI). Ostatné sú skryté, nie zmazané — nahrajú sa všetky."
-                    className={`ml-auto rounded-full px-3 py-1 text-[11px] font-semibold transition ${aiOnlyFlagged ? "bg-violet-600 text-white" : "border border-violet-400 text-violet-700 hover:bg-violet-50"}`}
+                    className={`ml-auto rounded-full px-5 py-2 text-sm font-bold transition ${aiOnlyFlagged ? "bg-violet-600 text-white" : "border border-violet-400 text-violet-700 hover:bg-violet-50"}`}
                   >
                     👁 {aiOnlyFlagged ? "Zobraziť všetko" : `Len na kontrolu (${aiExtracted.filter((it, i) => aiRowFlagged(it, i)).length})`}
                   </button>
@@ -3644,7 +3683,7 @@ export default function Home() {
               {aiExtracted.length > 0 ? (
                 <div className="mt-3 flex flex-col items-end gap-1">
                   {aiPriceIssues.size > 0 ? (
-                    <span className="rounded-lg bg-red-600 px-2 py-1 text-[11px] font-bold text-white">
+                    <span className="rounded-lg bg-red-600 px-3 py-1.5 text-sm font-bold text-white">
                       ⛔ {aiPriceIssues.size} s chybnou cenou (červené) — nahrávanie zablokované
                       {(() => {
                         const pages = [...new Set(
@@ -3657,7 +3696,7 @@ export default function Home() {
                     </span>
                   ) : null}
                   {aiUnplacedRows.size > 0 ? (
-                    <span className="rounded-lg bg-amber-100 px-2 py-1 text-[11px] font-semibold text-amber-800">
+                    <span className="rounded-lg bg-amber-100 px-3 py-1.5 text-sm font-semibold text-amber-800">
                       ⚠ {aiUnplacedRows.size} bez zaradenia (oranžové) — nahrajú sa, ale v appke sa zobrazia až po doplnení zaradenia
                     </span>
                   ) : null}

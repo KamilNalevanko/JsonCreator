@@ -49,17 +49,18 @@ async function shopsInCountry(country: string): Promise<string[]> {
 
 async function readIndex(
   base: string,
-): Promise<{ flyers: FlyerEntry[]; width?: number }> {
+): Promise<{ flyers: FlyerEntry[]; width?: number; scheduled: FlyerEntry[] }> {
   const text = await readFlyerText(`${base}/index.json`);
-  if (!text) return { flyers: [] };
+  if (!text) return { flyers: [], scheduled: [] };
   try {
     const parsed = JSON.parse(text);
     return {
       flyers: Array.isArray(parsed?.flyers) ? parsed.flyers : [],
       width: typeof parsed?.width === "number" ? parsed.width : undefined,
+      scheduled: Array.isArray(parsed?.scheduled) ? parsed.scheduled : [],
     };
   } catch {
-    return { flyers: [] };
+    return { flyers: [], scheduled: [] };
   }
 }
 
@@ -78,7 +79,9 @@ export async function GET(req: Request) {
     for (const country of countries) {
       for (const shop of await shopsInCountry(country)) {
         const base = `letaky/${country}/${shop}`;
-        const { flyers } = await readIndex(base);
+        const { flyers: live, scheduled } = await readIndex(base);
+        // Naplánované letáky (ešte nie sú v appke) ukážeme tiež, s časom.
+        const flyers: FlyerEntry[] = [...scheduled, ...live];
         if (!flyers.length) continue;
         result.push({
           country,
@@ -113,14 +116,14 @@ export async function DELETE(req: Request) {
     }
 
     const base = `letaky/${country}/${shop}`;
-    const { flyers, width } = await readIndex(base);
+    const { flyers, width, scheduled } = await readIndex(base);
 
     // Najprv index (aby appka leták prestala ponúkať), až potom strany —
     // opačné poradie by na chvíľu nechalo v appke prázdnu kartu.
     const rest = flyers.filter((f) => f.id !== flyerId);
     await putFlyerObject(
       `${base}/index.json`,
-      JSON.stringify({ flyers: rest, width }, null, 2),
+      JSON.stringify({ flyers: rest, width, ...(scheduled.some((f) => f.id !== flyerId) ? { scheduled: scheduled.filter((f) => f.id !== flyerId) } : {}) }, null, 2),
       "application/json",
     );
 
