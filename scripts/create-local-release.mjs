@@ -10,7 +10,8 @@ const assetsSrc = path.join(root, "assets");
 const envLocalSrc = path.join(root, ".env.local");
 const envExampleSrc = path.join(root, ".env.example");
 
-const outBase = path.join(root, "dist", "local-release");
+// RELEASE_OUT_BASE: zostavenie do iného priečinka (keď beží editor z dist/local-release)
+const outBase = process.env.RELEASE_OUT_BASE ? path.resolve(root, process.env.RELEASE_OUT_BASE) : path.join(root, "dist", "local-release");
 const outDir = path.join(outBase, "CAP-Leaflet-Editor");
 const launcherName = "Spustiť Editor Letákov.cmd";
 const launcherShortcutName = "Spustiť Editor Letákov.lnk";
