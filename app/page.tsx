@@ -2866,10 +2866,15 @@ export default function Home() {
       cancelFlyerEdit();
       // Znovu zo servera — jednotkové ceny dopočítava API, nie prehliadač.
       await loadFlyerSearch(true);
+      const dbPart = data.dbUpdated
+        ? " aj v databáze"
+        : data.dbNote
+          ? ` (${data.dbNote})`
+          : "";
       setStatus(
         data.warning
-          ? `Upravené v letáku (${original.slot}). ${data.warning}`
-          : `Upravené v letáku (${original.slot}). Appky to stiahnu pri ďalšom načítaní.`,
+          ? `Upravené v letáku${dbPart} (${original.slot}). ${data.warning}`
+          : `Upravené v letáku${dbPart} (${original.slot}). Appky to stiahnu pri ďalšom načítaní.`,
       );
     } catch {
       setFlyerSearchError("Uloženie zlyhalo.");

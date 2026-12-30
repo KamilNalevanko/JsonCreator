@@ -343,6 +343,8 @@ type SlotMutation =
   | {
       kind: "update";
       patch: Record<string, string | boolean>;
+      // Po úprave letáka oprav aj PRESNE ten istý záznam v databáze.
+      syncDb?: boolean;
       // Ak je zadané a líši sa od súčasného umiestnenia, produkt sa presunie
       // do iného zaradenia v hierarchii letáka.
       move?: { category: string; subcategory: string; placement: string };
@@ -463,15 +465,95 @@ async function mutateSlotRecord(
 
   const version = await bumpIndexVersion(supabase, basePath, fileBase);
 
+  let db: { updated: boolean; note: string } = { updated: false, note: "" };
+  if (mutation.kind === "update" && mutation.syncDb) {
+    try {
+      db = await syncDbRecord(supabase, country, shop, target, mutation.patch);
+    } catch (e) {
+      db = { updated: false, note: `Databázu sa nepodarilo opraviť: ${(e as Error).message}` };
+    }
+  }
+
   return NextResponse.json({
     ok: true,
     touched,
     slot,
     version,
+    dbUpdated: db.updated,
+    dbNote: db.note,
     warning: version
       ? null
       : "Verziu indexu sa nepodarilo zdvihnúť — appky môžu ešte chvíľu ukazovať starý obsah.",
   });
+}
+
+// Oprava v letáku → oprav aj databázu, ale LEN keď je v nej PRESNE ten istý
+// záznam (názov + množstvo + jednotka + cena + začiatok akcie). Na obchod a
+// názov je v databáze jediný riadok s poslednými hodnotami; staršia akcia ho
+// teda neprepíše (nesedela by cena/dátum). Vďaka tomu sa oprava dostane aj
+// do AI Katky, kontroly cien a učenia AI.
+async function syncDbRecord(
+  supabase: SupabaseClient,
+  country: string,
+  shop: string,
+  target: SlotTarget,
+  patch: Record<string, string | boolean>,
+): Promise<{ updated: boolean; note: string }> {
+  const oldKey = normalizeNameKey(str(target.name));
+  const { data, error } = await supabase
+    .from("master_products_v2")
+    .select("id, name_key, amount, unit, price_sale, date_from")
+    .eq("country", country)
+    .eq("shop", shop)
+    .eq("name_key", oldKey);
+  if (error) throw error;
+  const t = (v: unknown) => str(v).trim();
+  const row = (data || []).find(
+    (r) =>
+      t(r.amount) === t(target.amount) &&
+      t(r.unit).toLowerCase() === t(target.unit).toLowerCase() &&
+      normalizePrice(t(r.price_sale)) === normalizePrice(t(target.priceSale)) &&
+      t(r.date_from) === t(target.dateFrom),
+  );
+  if (!row) {
+    return { updated: false, note: "V databáze je pri tomto produkte iná (novšia) akcia — tá ostala nezmenená." };
+  }
+  const newName = str(patch["Názov"]).trim();
+  const newKey = normalizeNameKey(newName);
+  if (newKey !== oldKey) {
+    // nový názov už v obchode existuje → neprepisovať cudzí riadok
+    const { data: clash } = await supabase
+      .from("master_products_v2")
+      .select("id")
+      .eq("country", country)
+      .eq("shop", shop)
+      .eq("name_key", newKey)
+      .limit(1);
+    if (clash?.length) {
+      return { updated: false, note: `Produkt „${newName}" už v databáze obchodu je — databáza ostala bez zmeny.` };
+    }
+  }
+  const upd: Record<string, string> = {
+    name: newName,
+    name_key: newKey,
+    amount: str(patch["Množstvo"]),
+    unit: str(patch["Merná jednotka"]),
+    price_regular: str(patch["Bežná cena za bal."]),
+    price_regular_unit: str(patch["Bežná jednotková cena"]),
+    price_sale: str(patch["Akciová cena"]),
+    price_sale_unit: str(patch["Akciová jednotková cena"]),
+    info: str(patch["Doplnková Informácia"]),
+    date_from: str(patch["Dátum akcie od"]),
+    date_to: str(patch["Dátum akcie do"]),
+  };
+  if (patch["Zaradenie"]) {
+    upd.category = str(patch["Kategória"]);
+    upd.subcategory = str(patch["Podkategória"]);
+    upd.placement = str(patch["Zaradenie"]);
+  }
+  const { error: upErr } = await supabase.from("master_products_v2").update(upd).eq("id", row.id);
+  if (upErr) throw upErr;
+  return { updated: true, note: "" };
 }
 
 export async function DELETE(req: Request) {
@@ -535,5 +617,5 @@ export async function PATCH(req: Request) {
     move = { category, subcategory, placement };
   }
 
-  return mutateSlotRecord(body, { kind: "update", patch, move });
+  return mutateSlotRecord(body, { kind: "update", patch, move, syncDb: true });
 }
