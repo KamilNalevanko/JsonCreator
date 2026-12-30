@@ -3308,23 +3308,28 @@ export default function Home() {
                     </button>
                   </span>
                 </label>
-                <label
-                  className="flex items-center gap-2 text-xs font-semibold text-[color:var(--ink)]"
-                  title="Leták je v appke hneď po nahratí. Tu sa dá oneskoriť len upozornenie (napr. na večer, keď ľudia viac pozerajú). Prázdne = poslať hneď."
+                <div
+                  className="flex flex-col gap-1 text-xs text-[color:var(--ink)]"
+                  title="Leták sa do appky nahrá vždy hneď. Tu sa dá oneskoriť len notifikácia ľuďom (napr. na večer, keď ľudia viac pozerajú)."
                 >
-                  🔔 Upozorniť
-                  <input
-                    type="datetime-local"
-                    value={flyerNotifyAt}
-                    onChange={(e) => setFlyerNotifyAt(e.target.value)}
-                    className="rounded-xl border border-black/10 bg-[var(--surface)] px-2 py-1.5 text-xs text-[color:var(--ink)] shadow-sm outline-none"
-                  />
-                  {flyerNotifyAt ? (
-                    <button type="button" onClick={() => setFlyerNotifyAt("")} className="rounded-full border border-black/15 px-2 py-0.5 text-[10px] font-semibold hover:border-black/40">hneď</button>
-                  ) : (
-                    <span className="text-[10px] font-medium text-[color:var(--muted)]">hneď</span>
-                  )}
-                </label>
+                  <label className="flex items-center gap-2 font-semibold">
+                    🔔 Čas notifikácie ľuďom:
+                    <input
+                      type="datetime-local"
+                      value={flyerNotifyAt}
+                      onChange={(e) => setFlyerNotifyAt(e.target.value)}
+                      className="rounded-xl border border-black/10 bg-[var(--surface)] px-2 py-1.5 text-xs text-[color:var(--ink)] shadow-sm outline-none"
+                    />
+                    {flyerNotifyAt && (
+                      <button type="button" onClick={() => setFlyerNotifyAt("")} className="rounded-full border border-black/15 px-2 py-0.5 text-[10px] font-semibold hover:border-black/40">zrušiť čas</button>
+                    )}
+                  </label>
+                  <span className="text-[10px] font-medium text-[color:var(--muted)]">
+                    {flyerNotifyAt
+                      ? `Leták bude v appke hneď, notifikácia príde ${new Date(flyerNotifyAt).toLocaleString("sk-SK", { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" })}.`
+                      : "Nevyplnené = leták aj notifikácia idú hneď po nahratí. Leták sa nahrá vždy hneď, čas mení len notifikáciu."}
+                  </span>
+                </div>
                 <button
                   type="button"
                   onClick={handleFlyerPagesUpload}
