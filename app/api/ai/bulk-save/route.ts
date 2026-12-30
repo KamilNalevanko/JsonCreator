@@ -125,7 +125,10 @@ export async function POST(req: Request) {
       // Pre existujúce záznamy: zachovaj name/category/subcategory/placement z DB
       // Pre nové záznamy: použi AI hodnoty
       const resolvedNameKey = nameKey;
-      const resolvedName = existing ? (db.name || item.name.trim()) : item.name.trim();
+      // Názov = presne to, čo je v editore (aj zákazníkova oprava preklepu
+      // alebo značky). Predtým sa pri známom produkte nechal starý názov z DB
+      // a oprava sa do databázy nedostala (do appky áno).
+      const resolvedName = item.name.trim() || db.name || "";
       // Ručná oprava v editore (placementEdited) VŽDY vyhrá — inak sa oprava
       // známeho produktu (napr. šunka zo šunkovej salámy) pri uložení tíško
       // vrátila na staré zaradenie z DB.

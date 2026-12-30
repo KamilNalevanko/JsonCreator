@@ -277,10 +277,6 @@ function cleanProductName(
 // „2+1 zadarmo" s vytlačenou cenou za 1 ks pred akciou → skutočná cena za kus
 // (2 platené z 3 = cena × 2/3); „2x50%" (druhý za polovicu) = cena × 0,75.
 // Zákazník to inak prepočítaval ručne (hlavne poľské letáky).
-// Leták už vytlačil cenu za kus pri kúpe N ks (Tesco „1+1 zadarmo, cena za 1 ks
-// pri kúpe 2 ks" 0,75) → neprepočítavať druhýkrát (inak 0,38).
-const ALREADY_PER_PIECE =
-  /(cena\s+)?za\s+1\s+(ks|kus|szt|sztuk[eę]|opak)\.?\s+(plat[ií]\s+)?(pri|při|przy)\s+(k[uú]pe|koupi|zakupie)/i;
 function applyMultibuy(
   price: string,
   multibuy: unknown,
@@ -1349,14 +1345,17 @@ AMOUNT/UNIT:
 - "unit" ∈ {g, kg, ml, l, ks, zväzok, ""}; use "zväzok" for bunches. For multipacks, amount = one package, details in note.
 
 PRICES:
-- Extract ONLY "price_sale" = the main final customer price of the offer (card/coupon/app price only if it is the prominent advertised one; then mention the condition in note, e.g. "s aplikací").
+- Extract ONLY "price_sale" = the final customer price of the offer.
+- Sold by weight with the BIG price per 100 g ("1,59 /100 g", "2,99 zł/100 g") and a small "15,90 zł/kg": price_sale = the BIG per-100-g price, amount "100", unit "g" (do not convert to kg).
+- If ONE product shows BOTH a normal price and a LOWER price with card / coupon / app ("S kupónom 1,55", "Clubcard cena", "z aplikacją 11,99 / bez aplikacji 15,99", "s Lidl Plus", "s aplikací"), price_sale = the LOWER card/coupon/app price, mark requires_card/requires_coupon and keep the short condition in note (e.g. "s kupónom v aplikácii"). Never put that lower price only into the note.
 - IGNORE every other number around the offer: crossed-out old prices, "BĚŽNÁ CENA", per-kg/per-l comparison prices, percentages. Do not output them anywhere.
 - Many flyers (especially Czech ones, prices in Kč) print the decimal part as SMALL RAISED digits after a big number (e.g. big "129" with a small "90" = 129,90). Read such a pair as ONE price with a decimal comma — never as two prices, never as "12990", and never guess missing decimals. In the TEXT LAYER such prices appear GLUED: "13990" means 139,90 and "5990" means 59,90 (the last two digits are the decimals).
 - The same applies to EURO flyers (Slovakia): a big "1" with small raised "49" = 1,49 — NEVER 149 or 149,00. Grocery prices in € are almost always below 30; a result like 149,00 / 249,00 for a chocolate or snack means you glued the raised cents — fix it.
-- NEVER use as "price_sale" the small reference prices printed at the END of the product description or next to a "▼" mark: "Nejnižší cena za posledních 30 dní", "najnižšia cena za posledných 30 dní", "Najniższa cena z 30 dni", "naposledy", "předchozí / původní cena", "poprzednia cena", "cena przed obniżką", "BEZ APLIKACE" / "bez karty" price (when an app/card price is the big one). Penny and Albert print such a number as the last line under the description (e.g. "• vybrané druhy • ▼ 149,90 Kč") — it is NOT the offer price. "price_sale" is the BIG number in the highlighted price tag of the tile.
+- NEVER use as "price_sale" the small reference prices printed at the END of the product description or next to a "▼" mark: "Nejnižší cena za posledních 30 dní", "najnižšia cena za posledných 30 dní", "Najniższa cena z 30 dni", "naposledy", "předchozí / původní cena", "poprzednia cena", "cena przed obniżką", "BEZ APLIKACE" / "bez karty" price (when an app/card price is the big one). Penny and Albert print such a number as the last line under the description (e.g. "• vybrané druhy • ▼ 149,90 Kč" or "1 l 339,80 Kč < 179,90 Kč" — the number after "<" or "▼" is the 30-day reference price, NEVER the sale price) — it is NOT the offer price. "price_sale" is the BIG number in the highlighted price tag of the tile.
 - MULTI-BUY ("2+1 zdarma", "1+1 zadarmo", "2+1 GRATIS", "3 za 2", "kup 2 zapłać za 1", "druhý za polovicu", "drugi produkt -50%", "2. kus -50 %"): if the big printed price is the normal price of ONE piece (the flyer does NOT print an already recalculated per-piece price), put that printed single price into "price_sale" and set "multibuy": "N+M" (N paid + M free, e.g. "2+1", "1+1", "6+2"; "3 za 2" = "2+1").
 - SECOND-PIECE deals ("-80% NA CO DRUGI PRODUKT", "cena za co drugą szt.", "druhý kus za 1,39", "2. ks -50 %"): put the REGULAR single price ("cena regularna /szt.", "bežná cena") into "price_sale" and set "multibuy": "2nd:<price of the second piece>" (e.g. regular 6,99 and "1,39 cena za co drugą szt." → price_sale "6,99", multibuy "2nd:1,39"). If only the percentage is printed, use "2nd:-50%". If the flyer already prints the effective per-piece price under the deal (e.g. "cena za 1 ks pri kúpe 2 ks", "1,55 € za 1 ks pri kúpe 2"), use that price and leave "multibuy" "". Otherwise "multibuy" is "".
 - "X zł/szt. przy zakupie 2 szt." / "przy zakupie 3 szt." / "przy zakupie 4-paka" / "pri kúpe 2 ks" next to the BIG price = that big price IS ALREADY the per-piece price when buying that many (Auchan, Stokrotka, Carrefour). price_sale = that big price, "multibuy" "", put "przy zakupie 2 szt." into note. This is NOT a second-piece deal and NOT N+M. The smaller "Przy zakupie 1 szt.: 13,99 zł" is the single-piece price — never use it.
+- "cena za 1 szt. poza promocją" / "mimo akce" / "mimo akciu" next to the BIG price = the NORMAL price outside the deal, NOT the sale price. The sale price is the smaller box "cena za 1 szt. przy zakupie 2 szt. 6,98" or the line "cena za 1 szt. przy zakupie 6 szt. – 3,32 zł" → use THAT price, "multibuy" "". Only if no such per-piece deal price is printed, use the big price with "multibuy" (e.g. "5+1").
 - A deal with NO real price printed ("5+5 po groszu", "druhý za 1 cent", only a percentage badge without any price) → skip the product unless a normal price is printed for it.
 - Write "price_sale" as a plain number with a decimal comma (e.g. "1,49"), WITHOUT a currency sign (no €, Kč, zł).
 - Copy the price EXACTLY as printed on that offer. If you cannot clearly read it, leave it "" — an empty price is better than an estimated one. Never invent prices.
@@ -2164,10 +2163,14 @@ CRITICAL: never invent products and never output a variant that is not printed (
       const txt = item.page != null ? pageTextByNum.get(item.page) || "" : "";
       if (!price || !txt) return false;
       const esc = price.replace(/[.,]/g, "[.,]");
-      return new RegExp(`${esc}\\s*(?:€|Kč|zł)?\\s*za\\s+1\\s+(?:ks|kus|szt\\.?)\\s+(?:plat[ií]\\s+)?(?:pri|při|przy)\\s+(?:k[uú]pe|koupi|zakupie)`, "i").test(txt);
+      return (
+        new RegExp(`${esc}\\s*(?:€|Kč|zł)?\\s*za\\s+1\\s+(?:ks|kus|szt\\.?)\\s+(?:plat[ií]\\s+)?(?:pri|při|przy)\\s+(?:k[uú]pe|koupi|zakupie)`, "i").test(txt) ||
+        // Auchan: „cena za 1 szt. przy zakupie 6 szt. – 3,32 zł"
+        new RegExp(`za\\s+1\\s+(?:ks|kus|szt\\.?)\\s+(?:pri|při|przy)\\s+(?:k[uú]pe|koupi|zakupie)\\s+\\d+\\s*(?:ks|kus[yů]?|szt\\.?|opak\\.?)\\s*[–-]\\s*${esc}\\b`, "i").test(txt)
+      );
     };
     const mbFor = (item: Product) =>
-      item.multibuy && (ALREADY_PER_PIECE.test(item.note || "") || printedPerPiece(item)) ? "" : item.multibuy;
+      item.multibuy && printedPerPiece(item) ? "" : item.multibuy;
     // AI občas zapíše „2nd:3,99" / „2+1" do poznámky namiesto do multibuy.
     for (const item of foodDeduped as Product[]) {
       if (item.multibuy || !item.note) continue;
