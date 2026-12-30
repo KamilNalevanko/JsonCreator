@@ -104,10 +104,47 @@ type AiExtractItem = {
   checkIssue?: string;
   checkSuggest?: string;
   checkSuggestSub?: string;
+  /** Kontrola ceny podľa databázy („⚠ …" = skontroluj, „✓ Opravené…" = info). */
+  priceCheck?: string;
+  /** Záznam opráv: id a pôvodný návrh AI (porovná sa s tým, čo sa nahralo). */
+  aiId?: string;
+  aiOrig?: AiOrig;
 };
 
+type AiOrig = {
+  name: string;
+  price_sale: string;
+  amount: string;
+  unit: string;
+  placementKey: string;
+  subcategoryKey: string;
+};
+
+// Označí produkty z AI (id + pôvodné hodnoty) — pri nahratí sa z toho spočíta,
+// čo zákazník opravil, zmazal a pridal (učenie / presnosť podľa obchodu).
+const stampAiItems = (items: AiExtractItem[], runRef: { current: Set<string> }): AiExtractItem[] =>
+  items.map((it) => {
+    const aiId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    runRef.current.add(aiId);
+    return {
+      ...it,
+      aiId,
+      aiOrig: {
+        name: it.name,
+        price_sale: it.price_sale || "",
+        amount: it.amount || "",
+        unit: it.unit || "",
+        placementKey: it.placementKey || "",
+        subcategoryKey: it.subcategoryKey || "",
+      },
+    };
+  });
+
 /** Kategória a podkategória k zaradeniu (podľa hierarchie). */
-const placementPath = (pk: string, subKey?: string) => {
+const placementPath = (pkOrId: string, subKey?: string) => {
+  // „mozarella@m_kk_a_taven_syry" (zaradenie vo viacerých podkategóriách)
+  const [pk, idSub] = (pkOrId || "").split("@");
+  if (idSub && !subKey) subKey = idSub;
   for (const c of hierarchy) {
     for (const sub of c["Podkategórie"] || []) {
       if (subKey && sub["Podkategória"] !== subKey) continue;
@@ -172,6 +209,7 @@ const normalizeAiExtractItem = (item: unknown): AiExtractItem => {
     historyCount: typeof src.historyCount === "number" ? src.historyCount : 0,
     historyTotal: typeof src.historyTotal === "number" ? src.historyTotal : 0,
     aiPlacementKey: toText(src.aiPlacementKey),
+    priceCheck: toText(src.priceCheck),
   };
 };
 
@@ -586,7 +624,12 @@ export default function Home() {
     aiUnplacedRows.has(i) ||
     aiInvalidDates.has(i) ||
     Boolean(it.checkIssue) ||
-    Boolean(it.historyPlacementKey && it.historyPlacementKey !== it.placementKey) ||
+    Boolean(it.priceCheck) ||
+    Boolean(
+      it.historyPlacementKey &&
+        it.historyPlacementKey !== it.placementKey &&
+        it.historyPlacementKey !== `${it.placementKey}@${it.subcategoryKey}`,
+    ) ||
     /prepočítané|přepočteno|przeliczone/i.test(it.note || "");
 
   const validateAiPricesForUpload = (): boolean => {
@@ -625,6 +668,8 @@ export default function Home() {
     { ok: boolean; text: string } | null
   >(null);
   const [aiElapsedSec, setAiElapsedSec] = useState(0);
+  // id všetkých produktov, ktoré navrhla AI v tejto analýze (záznam opráv)
+  const aiRunIdsRef = useRef<Set<string>>(new Set());
   const [shop, setShop] = useState("billa");
   const [categoryKey, setCategoryKey] = useState(
     hierarchy[0]?.["Kategória"] ?? ""
@@ -1194,7 +1239,8 @@ export default function Home() {
       const meta =
         payload?.meta && typeof payload.meta === "object" ? payload.meta : {};
       const items = Array.isArray(payload?.items) ? payload.items : [];
-      const normalizedItems = items.map(normalizeAiExtractItem);
+      aiRunIdsRef.current = new Set();
+      const normalizedItems = stampAiItems(items.map(normalizeAiExtractItem), aiRunIdsRef);
       setAiExtractMeta(meta);
       setAiExtracted(normalizedItems);
       setAiDebugText(typeof payload?.debugText === "string" ? payload.debugText : "");
@@ -1234,6 +1280,9 @@ export default function Home() {
           )
         : [];
       setAiExtractError(warnings.length ? `⚠ ${warnings.join(" · ")}` : "");
+      // Kontrola zaradení sa spustí sama (~1 cent, ~15 s); tlačidlo ostáva
+      // na opakovanie po úpravách.
+      if (normalizedItems.length) void handleAiCheck(normalizedItems, true);
     } catch (err) {
       const message = err instanceof Error ? err.message : t("ai_extract_failed");
       setAiExtractError(message);
@@ -1273,8 +1322,9 @@ export default function Home() {
         setAiExtractError(payload?.error || t("ai_extract_failed"));
         return;
       }
-      const items = (Array.isArray(payload?.items) ? payload.items : []).map(
-        normalizeAiExtractItem,
+      const items = stampAiItems(
+        (Array.isArray(payload?.items) ? payload.items : []).map(normalizeAiExtractItem),
+        aiRunIdsRef,
       );
       const key = (i: AiExtractItem) =>
         `${i.name.trim().toLowerCase()}|${i.price_sale}|${i.page ?? ""}`;
@@ -1304,15 +1354,20 @@ export default function Home() {
   // „🔎 Skontrolovať zaradenia": AI prejde celý zoznam a označí len zjavne
   // zlé zaradenia (údené v čerstvom mäse, šunka v šunkovej saláme…). Nič
   // nemení samo — pri produkte ukáže dôvod a návrh, ktorý sa použije klikom.
-  const handleAiCheck = async () => {
-    setAiExtractError("");
+  // auto=true: spustí sa samo po analýze (nezmaže varovania o stranách a
+  // výsledok priradí podľa názvu+strany, nie poradia — zákazník medzitým
+  // môže produkty mazať či pridávať).
+  const handleAiCheck = async (itemsArg?: AiExtractItem[], auto = false) => {
+    const source = itemsArg ?? aiExtracted;
+    if (!source.length) return;
+    if (!auto) setAiExtractError("");
     setIsAiChecking(true);
     try {
       const res = await fetch("/api/ai/check-placements", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          items: aiExtracted.map((it, i) => ({
+          items: source.map((it, i) => ({
             i,
             name: it.name,
             note: it.note,
@@ -1326,25 +1381,29 @@ export default function Home() {
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || !json.ok) {
-        setAiExtractError(json.error || "Kontrola zaradení zlyhala.");
+        if (!auto) setAiExtractError(json.error || "Kontrola zaradení zlyhala.");
         return;
       }
-      const issues = new Map<number, { problem: string; suggest: string; suggestSub: string }>(
-        (json.issues || []).map((x: { i: number; problem: string; suggest: string; suggestSub: string }) => [x.i, x]),
-      );
+      const idOf = (it: AiExtractItem) => `${(it.name || "").trim().toLowerCase()}|${it.page ?? ""}`;
+      const issues = new Map<string, { problem: string; suggest: string; suggestSub: string }>();
+      for (const x of (json.issues || []) as { i: number; problem: string; suggest: string; suggestSub: string }[]) {
+        const it = source[x.i];
+        if (it) issues.set(idOf(it), x);
+      }
       setAiExtracted((prev) =>
-        prev.map((it, i) => {
-          const hit = issues.get(i);
+        prev.map((it) => {
+          const hit = issues.get(idOf(it));
           return { ...it, checkIssue: hit?.problem, checkSuggest: hit?.suggest || undefined, checkSuggestSub: hit?.suggestSub || undefined };
         }),
       );
-      setAiExtractStatus(
-        issues.size
-          ? `🔎 Kontrola: ${issues.size} podozrivých zaradení — sú označené fialovo`
-          : "🔎 Kontrola: zaradenia vyzerajú v poriadku",
-      );
+      setAiExtractStatus((prevStatus) => {
+        const msg = issues.size
+          ? `🔎 Kontrola zaradení: ${issues.size} podozrivých — sú označené fialovo`
+          : "🔎 Kontrola zaradení: vyzerajú v poriadku";
+        return auto && prevStatus ? `${prevStatus} · ${msg}` : msg;
+      });
     } catch (err) {
-      setAiExtractError(err instanceof Error ? err.message : "Kontrola zaradení zlyhala.");
+      if (!auto) setAiExtractError(err instanceof Error ? err.message : "Kontrola zaradení zlyhala.");
     } finally {
       setIsAiChecking(false);
     }
@@ -3253,7 +3312,7 @@ export default function Home() {
                 {aiExtracted.length > 0 ? (
                   <button
                     type="button"
-                    onClick={handleAiCheck}
+                    onClick={() => void handleAiCheck()}
                     disabled={isAiChecking || isAiExtracting}
                     title="AI prejde zoznam a označí zjavne zlé zaradenia (napr. údené mäso v čerstvom, šunka v šunkovej saláme) s návrhom opravy"
                     className="rounded-full bg-violet-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:brightness-110 disabled:opacity-50"
@@ -3281,7 +3340,8 @@ export default function Home() {
               </div>
               {aiShowHelp && aiExtracted.length > 0 ? (
                 <div className="mt-2 space-y-1.5 rounded-xl border border-black/15 bg-[var(--surface)] px-4 py-3 text-sm leading-relaxed text-[color:var(--ink)]">
-                  <div><b>🔎 Skontrolovať zaradenia</b> — AI prejde celý zoznam a porovná každý produkt s tým, kam ste ho (alebo rovnaký produkt) doteraz zaraďovali v databáze. Zlé zaradenia označí <b className="text-violet-700">fialovo</b> s návrhom; návrh sa použije jedným klikom. Sama nič nemení.</div>
+                  <div><b>💰 Kontrola ceny</b> — editor porovná cenu (za kg / l / kus) s tým istým produktom v databáze, najprv v tom istom obchode, inak v tej istej krajine. Keď je 2,5× vyššia alebo nižšia, AI si stranu prečíta znova. Ak ju tak opraví, uvidíte <b className="text-sky-700">modrý</b> riadok „✓ Opravené druhým čítaním“. Inak je riadok <b className="text-red-700">červený</b> — pozrite cenu v letáku a opravte ju alebo kliknite „Cena je OK“ (napr. veľká zľava).</div>
+                  <div><b>🔎 Skontrolovať zaradenia</b> — spustí sa samo po analýze (tlačidlo ju zopakuje po úpravách). AI prejde celý zoznam a porovná každý produkt s tým, kam ste ho (alebo rovnaký produkt) doteraz zaraďovali v databáze. Zlé zaradenia označí <b className="text-violet-700">fialovo</b> s návrhom; návrh sa použije jedným klikom. Sama nič nemení.</div>
                   <div><b>👁 Len na kontrolu</b> — skryje produkty, ktoré sú v poriadku, a ukáže len tie, ktoré treba pozrieť. Skryté produkty sa nahrajú tiež, nič sa nemaže.</div>
                   <div><span className="rounded bg-red-600 px-1.5 font-bold text-white">červený</span> — zlá alebo chýbajúca cena či množstvo, duplicita alebo zlý dátum. Kým sa neopraví, leták sa nedá nahrať.</div>
                   <div><span className="rounded border-2 border-dashed border-amber-500 bg-amber-50 px-1.5 font-semibold text-amber-800">žltý prerušovaný</span> — produkt nemá zaradenie. Nahrá sa, ale v appke sa ukáže až po doplnení zaradenia.</div>
@@ -3478,8 +3538,9 @@ export default function Home() {
                   {aiExtracted.map((item, idx) => {
                       if (aiOnlyFlagged && !aiRowFlagged(item, idx)) return null;
                       const showPageDivider = item.page != null && item.page !== aiExtracted[idx - 1]?.page;
+                      // Zákazník opravil cenu/gramáž/jednotku → upozornenie na cenu už neplatí.
                       const upd = (field: keyof AiExtractItem, value: string) =>
-                        setAiExtracted(prev => prev.map((it, i) => i === idx ? { ...it, [field]: value } : it));
+                        setAiExtracted(prev => prev.map((it, i) => i === idx ? { ...it, [field]: value, ...(field === "price_sale" || field === "amount" || field === "unit" ? { priceCheck: undefined } : {}) } : it));
                       const inp = "rounded-md border border-black/10 bg-transparent px-1.5 py-0.5 text-xs text-[color:var(--ink)] focus:border-black/30 focus:outline-none";
                       const sel = "rounded-md border border-black/10 bg-transparent px-1 py-0.5 text-[10px] text-[color:var(--ink)] focus:border-black/30 focus:outline-none cursor-pointer";
                       const lbl = "text-[10px] font-semibold uppercase tracking-wide text-[color:var(--muted)] shrink-0";
@@ -3613,27 +3674,37 @@ export default function Home() {
                           {aiPlacements.map(p => <option key={p["Zaradenie"]} value={p["Zaradenie"]}>{locLabelFor(p["Zaradenie"])}</option>)}
                         </select>
                       </div>
+                      {/* Kontrola ceny podľa databázy */}
+                      {item.priceCheck ? (
+                        <div className={`flex items-center gap-2 rounded-md px-2 py-1 text-sm ${item.priceCheck.startsWith("✓") ? "bg-sky-50 text-sky-800" : "bg-red-50 font-semibold text-red-700"}`}>
+                          <span>{item.priceCheck.startsWith("✓") ? "" : "💰 "}{item.priceCheck}</span>
+                          <button tabIndex={-1} onClick={() => setAiExtracted(prev => prev.map((it, i) => i === idx ? { ...it, priceCheck: undefined } : it))} className="ml-auto shrink-0 rounded bg-white px-1.5 py-0.5 text-xs font-semibold hover:bg-black/5">Cena je OK</button>
+                        </div>
+                      ) : null}
                       {/* Pamäť zaradení: oprava alebo návrh z histórie */}
                       {(() => {
-                        const hk = item.historyPlacementKey || "";
+                        const hkId = item.historyPlacementKey || "";
+                        const hk = hkId.split("@")[0];
+                        const hkSub = hkId.split("@")[1];
+                        const sameAsHistory = hk === item.placementKey && (!hkSub || hkSub === item.subcategoryKey);
                         const setPk = (pk: string) => {
                           const path = placementPath(pk);
                           if (path) setAiExtracted(prev => prev.map((it, i) => i === idx ? { ...it, ...path, placementEdited: true } : it));
                         };
                         const vars = { count: String(item.historyCount || 0), total: String(item.historyTotal || 0) };
-                        if (item.aiPlacementKey && item.placementKey === hk) {
+                        if (item.aiPlacementKey && sameAsHistory) {
                           return (
                             <div className="flex items-center gap-2 rounded-md bg-sky-50 px-2 py-1 text-[11px] text-sky-800">
-                              <span>{t("ai_history_fixed", { ...vars, ai: locLabelFor(item.aiPlacementKey) })}</span>
+                              <span>{t("ai_history_fixed", { ...vars, ai: locLabelFor((item.aiPlacementKey || "").split("@")[0]) })}</span>
                               <button tabIndex={-1} onClick={() => setPk(item.aiPlacementKey || "")} className="rounded bg-white px-1.5 py-0.5 font-semibold hover:bg-sky-100">{t("ai_history_undo")}</button>
                             </div>
                           );
                         }
-                        if (hk && hk !== item.placementKey) {
+                        if (hk && !sameAsHistory) {
                           return (
                             <div className="flex items-center gap-2 rounded-md bg-amber-50 px-2 py-1 text-[11px] text-amber-800">
                               <span>{t("ai_history_suggest", { ...vars, label: locLabelFor(hk) })}</span>
-                              <button tabIndex={-1} onClick={() => setPk(hk)} className="rounded bg-white px-1.5 py-0.5 font-semibold hover:bg-amber-100">{t("ai_history_use")}</button>
+                              <button tabIndex={-1} onClick={() => setPk(hkId)} className="rounded bg-white px-1.5 py-0.5 font-semibold hover:bg-amber-100">{t("ai_history_use")}</button>
                             </div>
                           );
                         }
@@ -4013,6 +4084,46 @@ export default function Home() {
                               ok: true,
                               msg: `✓ ${t("ai_upload_ok", { count: String(flyerCount), path: uploadJson.path || "" })}${dropNote}${fixNote}`,
                             });
+                            // Záznam opráv (na pozadí, nikdy nezablokuje nahratie).
+                            try {
+                              const savedIds = new Set<string>();
+                              const changes: { name: string; field: string; ai: string; final: string }[] = [];
+                              let added = 0;
+                              let edited = 0;
+                              const np = (v?: string) => canonicalizePrice(v || "");
+                              const na = (v?: string) => (v || "").replace(/\s+/g, "").replace(".", ",").toLowerCase();
+                              for (const it of aiExtracted) {
+                                if (!it.name?.trim()) continue;
+                                if (!it.aiId || !it.aiOrig || savedIds.has(it.aiId)) { added++; continue; }
+                                savedIds.add(it.aiId);
+                                const o = it.aiOrig;
+                                const diff: [string, string, string][] = [];
+                                if (o.name.trim() !== it.name.trim()) diff.push(["name", o.name, it.name]);
+                                if (np(o.price_sale) !== np(it.price_sale)) diff.push(["price_sale", o.price_sale, it.price_sale || ""]);
+                                if (na(o.amount) !== na(it.amount) || (o.unit || "") !== (it.unit || "")) diff.push(["amount", `${o.amount} ${o.unit}`, `${it.amount} ${it.unit}`]);
+                                if ((o.placementKey || "") !== (it.placementKey || "") || (o.subcategoryKey || "") !== (it.subcategoryKey || "")) diff.push(["placement", `${o.subcategoryKey}/${o.placementKey}`, `${it.subcategoryKey || ""}/${it.placementKey || ""}`]);
+                                if (diff.length) edited++;
+                                for (const [field, ai, fin] of diff) changes.push({ name: it.name, field, ai, final: fin });
+                              }
+                              const deleted = [...aiRunIdsRef.current].filter((id) => !savedIds.has(id)).length;
+                              void fetch("/api/ai/log-run", {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({
+                                  country: aiSaveCountry,
+                                  shop: aiSaveShop,
+                                  date_from: normalizeSkDate(aiExtracted.find((x) => x.date_from)?.date_from || ""),
+                                  n_ai: aiRunIdsRef.current.size,
+                                  n_saved: aiExtracted.filter((x) => x.name?.trim()).length,
+                                  n_added: added,
+                                  n_deleted: deleted,
+                                  n_edited: edited,
+                                  changes: changes.slice(0, 500),
+                                }),
+                              }).catch(() => {});
+                            } catch {
+                              // záznam opráv je len doplnok
+                            }
                             // Auto-close modal after success
                             setTimeout(() => { setAiSaveModal(false); setAiSaveStatus(null); }, 2500);
 

@@ -8,14 +8,25 @@ import {
   type PlacementHistory,
 } from "./placementHistory";
 import {
+  loadPriceRefs,
+  priceRatio,
+  isSuspicious,
+  loadPlacementMedians,
+  placementRatio,
+  isPlacementSuspicious,
+  type PlacementMedians,
+} from "./priceCheck";
+import {
   pad2,
   fixFlyerYear,
   normalizeSkDate,
   normalizePrice,
   capitalizeFirst,
   repairDateRange,
+  parseAmountNumber,
 } from "../../../../lib/normalize";
 import hierarchyData from "../../../../assets/hierarchia.json";
+import { placementId, splitPlacementId } from "../../../../lib/placementId";
 import skLabels from "../../../../assets/langs/sk.json";
 import czLabels from "../../../../assets/langs/cs.json";
 import plLabels from "../../../../assets/langs/pl.json";
@@ -1111,9 +1122,11 @@ export async function POST(req: Request) {
       pl: plLabels,
     };
     const labels = labelsMap[lang] || skLabels;
+    // Kľúč = placementId („mozarella@m_kk_a_taven_syry" pri zaradeniach, ktoré sú
+    // vo viacerých podkategóriách). Holý dvojznačný kľúč ukazuje na PRVÚ výskyt.
     const placementLookup: Record<
       string,
-      { categoryKey: string; subcategoryKey: string }
+      { categoryKey: string; subcategoryKey: string; placementKey: string }
     > = {};
     const placementLines: string[] = [];
     for (const cat of hierarchyData as HierarchyItem[]) {
@@ -1127,12 +1140,16 @@ export async function POST(req: Request) {
           sub["Podkategória"];
         const keys: string[] = [];
         for (const z of sub["Zaradenia"]) {
-          const key = z["Zaradenie"];
-          placementLookup[key] = {
+          const realKey = z["Zaradenie"];
+          const key = placementId(realKey, sub["Podkategória"]);
+          const entry = {
             categoryKey: cat["Kategória"],
             subcategoryKey: sub["Podkategória"],
+            placementKey: realKey,
           };
-          const label = (labels as Record<string, string>)[key] || key;
+          placementLookup[key] = entry;
+          if (key !== realKey && !placementLookup[realKey]) placementLookup[realKey] = entry;
+          const label = (labels as Record<string, string>)[realKey] || realKey;
           keys.push(`${key}:${label}`);
         }
         if (keys.length > 0) {
@@ -1162,14 +1179,14 @@ export async function POST(req: Request) {
       if (supabaseUrl && serviceRole) {
         const supabaseDb = createClient(supabaseUrl, serviceRole);
 
-        const dedup = (rows: { name: string; placement: string }[]) => {
+        const dedup = (rows: { name: string; placement: string; subcategory?: string }[]) => {
           const seen = new Set<string>();
           const pairs: string[] = [];
           for (const r of rows) {
             const key = (r.name || "").toLowerCase().trim();
             if (!key || seen.has(key)) continue;
             seen.add(key);
-            pairs.push(`${r.name}→${r.placement}`);
+            pairs.push(`${r.name}→${placementId(r.placement, r.subcategory)}`);
           }
           return pairs;
         };
@@ -1179,11 +1196,11 @@ export async function POST(req: Request) {
         // 1) Filtered by country + shop — no row limit (shop DB can have 1000+ products)
         if (queryCountry && queryShop) {
           // Supabase vráti najviac 1000 riadkov naraz → po stranách (obchod má aj 6000+).
-          const shopRows: { name: string; placement: string }[] = [];
+          const shopRows: { name: string; placement: string; subcategory?: string }[] = [];
           for (let off = 0; off < 20000; off += 1000) {
             const { data: page } = await supabaseDb
               .from("master_products_v2")
-              .select("name, placement")
+              .select("name, placement, subcategory")
               .eq("country", queryCountry)
               .eq("shop", queryShop)
               .not("placement", "eq", "")
@@ -1208,7 +1225,7 @@ export async function POST(req: Request) {
           );
           let query = supabaseDb
             .from("master_products_v2")
-            .select("name, placement")
+            .select("name, placement, subcategory")
             .eq("country", queryCountry)
             .not("placement", "eq", "")
             .limit(1000);
@@ -1219,7 +1236,7 @@ export async function POST(req: Request) {
               const key = (r.name || "").toLowerCase().trim();
               if (!key || seenNames.has(key)) continue;
               seenNames.add(key);
-              pairs.push(`${r.name}→${r.placement}`);
+              pairs.push(`${r.name}→${placementId(r.placement, r.subcategory)}`);
             }
           }
         }
@@ -1342,7 +1359,7 @@ NOTE (short) — put here, not in name: various kinds/flavours; counter/loose/by
 AMOUNT/UNIT:
 - "amount" = string (never a number); the sold package amount, not the per-kg/per-l comparison.
 - Sold by weight with only "cena za 1 kg" / "1 kg" / "cena za 1 l" printed (meat, deli counter, loose produce) → amount "1", unit "kg" (or "l"). Never leave amount empty then.
-- "unit" ∈ {g, kg, ml, l, ks, zväzok, ""}; use "zväzok" for bunches. For multipacks, amount = one package, details in note.
+- "unit" ∈ {g, kg, ml, l, ks, zväzok, ""}; use "zväzok" for bunches. For a multipack sold for ONE price ("4 × 330 ml", "6 × 1,5 l", "balenie 4 ks" of 250 ml cans): amount = the TOTAL (1320 ml, 9 l, 1000 ml) and put "4 × 330 ml" into note. Only when the price is clearly per ONE piece ("cena za 1 ks pri kúpe 4 ks") keep the amount of one piece.
 
 PRICES:
 - Extract ONLY "price_sale" = the final customer price of the offer.
@@ -2171,6 +2188,29 @@ CRITICAL: never invent products and never output a variant that is not printed (
     };
     const mbFor = (item: Product) =>
       item.multibuy && printedPerPiece(item) ? "" : item.multibuy;
+    // Akciová cena „za kus pri kúpe N ks" skončila v poznámke a ako cena je
+    // veľká cena BEZ akcie (Auchan „cena za 1 szt. poza promocją 3,98" +
+    // „przy zakupie 2 szt. 3,58"). Zákazník ukladá cenu pri kúpe N ks → tá
+    // vyhrá, keď je nižšia. Platí aj pre falošné „2nd:" pri rovnakom texte.
+    for (const item of foodDeduped as Product[]) {
+      const nt = item.note || "";
+      const m =
+        nt.match(/(?:przy\s+zakupie|pri\s+k[uú]pe|při\s+koupi)\s+(\d+)\s*(?:szt|ks|kus[yů]?|opak)\.?[^\d]{0,30}?(\d{1,4}[,.]\d{2})/i) ||
+        nt.match(/(?:cena\s+)?za\s+(?:1\s+)?(?:szt|ks|kus)\.?\s+(\d{1,4}[,.]\d{2})\s*(?:zł|zl|€|Kč)/i);
+      if (!m) continue;
+      const deal = normalizePrice(m[m.length - 1]);
+      const cur = normalizePrice(item.price_sale);
+      const dn = Number(deal.replace(",", "."));
+      const cn = Number(cur.replace(",", "."));
+      const mb = item.multibuy || "";
+      if (!(dn > 0 && cn > 0 && dn < cn && dn >= cn * 0.4)) continue;
+      // „N+M" s vytlačenou cenou za kus pri kúpe N+M ks → prepočet by bol
+      // dvojitý; „2nd:" pri texte „cena za 1 szt. przy zakupie 2" je to isté.
+      if (mb && !/^2nd:/i.test(mb) && !/^\d+\+\d+$/.test(mb)) continue;
+      console.log(`[deal] ${item.name}: ${cur} → ${deal} (cena za kus pri kúpe viacerých z poznámky)`);
+      item.price_sale = deal;
+      item.multibuy = "";
+    }
     // AI občas zapíše „2nd:3,99" / „2+1" do poznámky namiesto do multibuy.
     for (const item of foodDeduped as Product[]) {
       if (item.multibuy || !item.note) continue;
@@ -2195,6 +2235,32 @@ CRITICAL: never invent products and never output a variant that is not printed (
         item.unit,
         item.note,
       );
+      // Multipack: „Kofola 2,19 · 330 ml · 4 × 330 ml" → cena je za celé
+      // balenie → množstvo 1320 ml (zákazník ukladá celkové množstvo; s 330 ml
+      // vychádzala cena za liter 4× vyššia). Nie keď je cena za 1 kus.
+      {
+        const nt = normalized.note || "";
+        const perPiece = /(cena\s+)?za\s+1\s*(ks|kus|szt)|\/\s*(ks|szt)\b|przy\s+zakupie|pri\s+k[uú]pe|při\s+koupi/i.test(nt);
+        const one = parseAmountNumber(normalized.amount);
+        const unit = (normalized.unit || "").toLowerCase();
+        if (!perPiece && Number.isFinite(one) && one > 0 && ["g", "ml", "l", "kg"].includes(unit)) {
+          const mm = nt.match(/(\d{1,2})\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*(g|kg|ml|l)\b/i);
+          const mk = nt.match(/balen[ií]e?\s+(\d{1,2})\s*ks|(\d{1,2})\s*-?\s*pack/i);
+          let n = 0;
+          if (mm && mm[3].toLowerCase() === unit && Math.abs(parseFloat(mm[2].replace(",", ".")) - one) < 1e-6) n = Number(mm[1]);
+          else if (mk) {
+            // „balenie 4 ks" len pri typickej plechovke/fľaši (inak môže byť
+            // množstvo už celkové)
+            const ml = unit === "l" ? one * 1000 : unit === "ml" ? one : NaN;
+            if ([150, 200, 250, 330, 355, 440, 500].includes(Math.round(ml))) n = Number(mk[1] || mk[2]);
+          }
+          if (n >= 2 && n <= 24) {
+            const total = Math.round(one * n * 1000) / 1000;
+            console.log(`[multipack] ${item.name}: ${normalized.amount} ${unit} × ${n} → ${total}`);
+            normalized.amount = String(total).replace(".", ",");
+          }
+        }
+      }
       const cleanedBaseName = cleanProductName(item.name || "", retailerHints, shopOwnBrands);
       const moved = moveNameDetailsToNote(cleanedBaseName, normalized.note);
 
@@ -2243,6 +2309,8 @@ CRITICAL: never invent products and never output a variant that is not printed (
         historyCount: 0,
         historyTotal: 0,
         aiPlacementKey: "",
+        // Kontrola ceny podľa databázy (vyplní sa nižšie).
+        priceCheck: "",
       };
     }).filter((it) => {
       // „5+5 po groszu": AI vymyslí cenu 0,01 — skutočná cena v letáku nie je.
@@ -2666,6 +2734,229 @@ ${PLACEMENTS_PROMPT}`;
     // or "Kaizerka" shown without a number). Both prices empty => skip.
     const hasPrice = (p: { price_sale?: string; price_regular?: string }) =>
       Boolean((p.price_sale || "").trim() || (p.price_regular || "").trim());
+    // ─── Rovnaký názov ako v databáze obchodu ───
+    // Len keď sú to PRESNE tie isté slová, iné poradie / veľké písmená /
+    // diakritika („Horká Orion čokoláda" = „Orion čokoláda horká"). Čo i len
+    // jedno iné slovo (mliečna vs. horká, 20 % vs. 30 %) → názov sa nemení.
+    {
+      const tokenKey = (n: string) =>
+        (n || "")
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .toLowerCase()
+          .split(/[^\p{L}\p{N}%]+/u)
+          .filter(Boolean)
+          .sort()
+          .join(" ");
+      const counts = new Map<string, Map<string, number>>();
+      for (const n of shopKnownNames) {
+        const k = tokenKey(n);
+        if (!k) continue;
+        const m = counts.get(k) || new Map<string, number>();
+        m.set(n, (m.get(n) || 0) + 1);
+        counts.set(k, m);
+      }
+      let renamed = 0;
+      for (const it of items) {
+        const m = counts.get(tokenKey(it.name));
+        if (!m) continue;
+        const best = [...m.entries()].sort((a, b) => b[1] - a[1])[0][0];
+        if (best && best !== it.name) {
+          console.log(`[name] „${it.name}" → „${best}" (rovnaké slová ako v databáze obchodu)`);
+          it.name = best;
+          renamed++;
+        }
+      }
+      if (renamed) console.log(`[name] ${renamed} názvov zjednotených s databázou obchodu`);
+    }
+
+    // ─── Kontrola cien podľa databázy + druhé čítanie podozrivých ───
+    // Rovnaký produkt v tej istej krajine (najprv ten istý obchod). Cena za
+    // jednotku mimo 0,4×–2,5× → strana sa prečíta znova LEN pre tie produkty
+    // (bez prezradenia starej ceny, aby sa AI neprispôsobila). Oprava sa
+    // prijme len keď druhé čítanie dá inú cenu, ktorá už sedí; inak zostane
+    // produkt označený na kontrolu.
+    if (process.env.PRICE_CHECK !== "off") {
+      try {
+        const sbUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
+        const sbKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+        const shopForCheck = formShop || detectedShop || "";
+        if (sbUrl && sbKey && country) {
+          const t0 = Date.now();
+          const db = createClient(sbUrl, sbKey);
+          const refs = await loadPriceRefs(
+            db,
+            country,
+            shopForCheck,
+            normalizeSkDate(meta.date_from || ""),
+            items.map((it) => it.name),
+          );
+          let medians: PlacementMedians = new Map();
+          try {
+            medians = await loadPlacementMedians(db, country);
+          } catch (e) {
+            console.warn(`[pricecheck] mediány zaradení nedostupné: ${(e as Error).message}`);
+          }
+          // zaradenie produktu („kľúč@podkategória" alebo „kľúč")
+          const plOf = (it: (typeof items)[number]) => {
+            const sp = splitPlacementId(String(it.placementKey || ""));
+            return { k: sp.placementKey, sub: sp.subcategoryKey || String(it.subcategoryKey || "") };
+          };
+          // vlastná história produktu má prednosť; zaradenie len ako záloha
+          const ratioOf = (it: { name: string; price_sale: string; amount: string; unit: string }, pl: { k: string; sub: string }) => {
+            const r = priceRatio(it, refs);
+            if (r) return { ...r, suspicious: isSuspicious(r.ratio), weak: false };
+            const q = placementRatio(it, pl.k, pl.sub, medians);
+            if (q) return { ...q, suspicious: isPlacementSuspicious(q.ratio), weak: true };
+            return null;
+          };
+          // weak = len podľa zaradenia (rozptyl je veľký: šampanské vs. lacné
+          // víno) → strana sa potichu prečíta znova, ale ak druhé čítanie nič
+          // neopraví, zákazník varovanie NEVIDÍ (inak veľa falošných poplachov).
+          const suspects: { idx: number; ratio: number; refText: string; weak: boolean }[] = [];
+          items.forEach((it, idx) => {
+            const r = ratioOf(it, plOf(it));
+            if (r && r.suspicious) suspects.push({ idx, ratio: r.ratio, refText: r.ref.refText, weak: r.weak });
+          });
+          const describe = (price: string, ratio: number, refText: string) =>
+            `Cena ${price} je ${ratio >= 1 ? `${ratio.toFixed(1)}× vyššia` : `${(1 / ratio).toFixed(1)}× nižšia`} (za kg/l/ks) ako ${refText} — skontroluj v letáku`;
+          const byPage = new Map<number, typeof suspects>();
+          for (const sx of suspects) {
+            const pg = items[sx.idx].page;
+            if (pg == null) continue;
+            byPage.set(pg, [...(byPage.get(pg) || []), sx]);
+          }
+          let fixedCount = 0;
+          const checkModel = (modelOverride || process.env.OPENAI_VISION_MODEL || DEFAULT_AI_MODEL).trim();
+          await runPool([...byPage.entries()], MAX_CONCURRENT, async ([pageNum, list]) => {
+            const pg = pageImages.find((p) => p.pageNum === pageNum);
+            if (!pg) return;
+            const lines = list
+              .map((sx, j) => `${j}. ${items[sx.idx].name}${items[sx.idx].note ? ` (${items[sx.idx].note.slice(0, 60)})` : ""}`)
+              .join("\n");
+            try {
+              const parsed = await callWithRetry(async () => {
+                const response = await createOpenAIChatCompletion({
+                  model: checkModel,
+                  response_format: { type: "json_object" },
+                  ...modelTuning(checkModel, 4000),
+                  messages: [
+                    {
+                      role: "user",
+                      content: [
+                        {
+                          type: "text",
+                          text: `Look carefully at this flyer page and find each product listed below. For each one read EXACTLY what is printed: the final SALE price of ONE offer (the big highlighted price; not the crossed-out, not the "lowest price in 30 days", not the price per kg/l unless the product is sold by weight), and the amount + unit that THIS price buys. For a multipack write the pieces too, e.g. "4 x 330" + "ml" (4 cans for that price), "6 x 1,5" + "l". Read every digit and the decimal separator carefully (e.g. 299,90 vs 29,99). If a product is not on the page, set "found": false.
+Products:
+${lines}
+Return JSON: {"checks":[{"j":0,"found":true,"price_sale":"299,90","amount":"1","unit":"kg"}]}`,
+                        },
+                        { type: "text", text: `=== PAGE ${pageNum} TEXT LAYER ===\n${(pg.fullTextData || pg.textData || "(no text layer)").slice(0, 6000)}` },
+                        { type: "image_url", image_url: { url: `data:image/jpeg;base64,${pg.imageData}`, detail: "high" } },
+                      ] as VisionContentPart[],
+                    },
+                  ],
+                });
+                const usage = response.usage;
+                if (usage) {
+                  tokenStats.totalPromptTokens += usage.prompt_tokens;
+                  tokenStats.totalCompletionTokens += usage.completion_tokens;
+                  tokenStats.totalCachedTokens += usage.prompt_tokens_details?.cached_tokens || 0;
+                }
+                const txt = response.choices?.[0]?.message?.content?.trim() ?? "";
+                if (!txt) return null;
+                try {
+                  return JSON.parse(txt.slice(txt.indexOf("{"), txt.lastIndexOf("}") + 1));
+                } catch {
+                  return null;
+                }
+              });
+              const checks = (parsed as { checks?: { j: number; found?: boolean; price_sale?: string; amount?: string; unit?: string }[] } | null)?.checks || [];
+              for (const sx of list) {
+                const it = items[sx.idx];
+                const j = list.indexOf(sx);
+                const c = checks.find((x) => Number(x.j) === j);
+                const newPrice = c && c.found !== false ? normalizePrice(c.price_sale || "") : "";
+                // gramáž z druhého čítania: „4 x 330 ml" → 1320 ml (+ poznámka „4 x 330 ml")
+                let newAmount = it.amount;
+                let newUnit = it.unit;
+                let packNote = "";
+                if (c && c.found !== false && c.amount) {
+                  const rawA = String(c.amount).trim();
+                  const um = rawA.match(/^(.*?)\s*(kg|g|ml|l|ks)\.?$/i);
+                  const amountText = (um ? um[1] : rawA).trim();
+                  const unitText = String(c.unit || (um ? um[2] : "") || it.unit).toLowerCase().trim();
+                  const total = parseAmountNumber(amountText);
+                  if (Number.isFinite(total) && total > 0 && ["g", "kg", "ml", "l", "ks"].includes(unitText)) {
+                    newAmount = String(Math.round(total * 1000) / 1000).replace(".", ",");
+                    newUnit = unitText;
+                    if (/[x×]/i.test(amountText)) packNote = `${amountText.replace(/\s*[x×]\s*/i, " x ")} ${unitText}`;
+                  }
+                }
+                const priceChanged = !!newPrice && newPrice !== normalizePrice(it.price_sale);
+                const amountChanged =
+                  parseAmountNumber(newAmount) !== parseAmountNumber(it.amount) || newUnit !== it.unit;
+                if (newPrice && (priceChanged || amountChanged)) {
+                  const cand = {
+                    name: it.name,
+                    price_sale: newPrice,
+                    amount: newAmount,
+                    unit: newUnit,
+                  };
+                  const pl = plOf(it);
+                  let r2 = ratioOf(cand, pl);
+                  if (!r2) {
+                    // nová gramáž/jednotka sa nedá porovnať → skús len novú cenu
+                    cand.amount = it.amount;
+                    cand.unit = it.unit;
+                    r2 = ratioOf(cand, pl);
+                  }
+                  if (r2 && !r2.suspicious) {
+                    console.log(`[pricecheck] ${it.name}: ${it.price_sale} ${it.amount}${it.unit} → ${cand.price_sale} ${cand.amount}${cand.unit}`);
+                    it.priceCheck = `✓ Opravené druhým čítaním: ${it.price_sale} ${it.amount} ${it.unit} → ${cand.price_sale} ${cand.amount} ${cand.unit} (${sx.refText})`;
+                    it.price_sale = cand.price_sale;
+                    it.amount = cand.amount;
+                    it.unit = cand.unit;
+                    if (packNote && cand.amount === newAmount) it.note = appendNote(it.note || "", packNote);
+                    fixedCount++;
+                    continue;
+                  }
+                }
+                if (!sx.weak) it.priceCheck = describe(it.price_sale, sx.ratio, sx.refText);
+              }
+            } catch (e) {
+              console.error(`[pricecheck] strana ${pageNum}: ${(e as Error).message}`);
+              for (const sx of list) {
+                if (!sx.weak) items[sx.idx].priceCheck = describe(items[sx.idx].price_sale, sx.ratio, sx.refText);
+              }
+            }
+          });
+          for (const sx of suspects)
+            if (!sx.weak && !items[sx.idx].priceCheck) items[sx.idx].priceCheck = describe(items[sx.idx].price_sale, sx.ratio, sx.refText);
+          console.log(
+            `[pricecheck] ${refs.size} produktov s históriou, ${suspects.length} podozrivých, ${fixedCount} opravených druhým čítaním (${Date.now() - t0} ms)`,
+          );
+        }
+      } catch (e) {
+        console.error("[pricecheck] kontrola cien zlyhala:", (e as Error).message);
+      }
+    }
+
+    // „kľúč@podkategória" → skutočný kľúč zaradenia + správna podkategória.
+    // historyPlacementKey / aiPlacementKey ostávajú s „@" (editor ich rozloží),
+    // aby návrh z histórie vedel, do ktorej podkategórie patrí.
+    for (const it of items) {
+      const pid = it.placementKey || "";
+      if (!pid) continue;
+      const parent = placementLookup[pid];
+      if (parent) {
+        it.placementKey = parent.placementKey;
+        it.categoryKey = parent.categoryKey;
+        it.subcategoryKey = parent.subcategoryKey;
+      } else if (pid.includes("@")) {
+        it.placementKey = splitPlacementId(pid).placementKey;
+      }
+    }
     const pricedItems = sortByReadingOrder(items.filter(hasPrice), (pageNum) => {
       try {
         const pg = doc.loadPage(pageNum - 1);

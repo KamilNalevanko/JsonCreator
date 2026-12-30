@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { placementId } from "../../../../lib/placementId";
 
 // ---------------------------------------------------------------------------
 // Pamäť zaradení: kam sa produkty s rovnakým (očisteným) názvom zaraďovali
@@ -68,7 +69,7 @@ export type PlacementHistory = {
 
 const cache = new Map<string, { at: number; history: Promise<PlacementHistory> }>();
 
-function build(rows: { name: string; placement: string; shop: string }[]): PlacementHistory {
+function build(rows: { name: string; placement: string; shop: string; subcategory?: string }[]): PlacementHistory {
   const buckets = new Map<string, Bucket>();
   for (const r of rows) {
     const key = historyKey(r.name);
@@ -78,7 +79,8 @@ function build(rows: { name: string; placement: string; shop: string }[]): Place
       b = { name: r.name, counts: new Map(), shops: new Map() };
       buckets.set(key, b);
     }
-    b.counts.set(r.placement, (b.counts.get(r.placement) || 0) + 1);
+    const pid = placementId(r.placement, r.subcategory);
+    b.counts.set(pid, (b.counts.get(pid) || 0) + 1);
     b.shops.set(r.shop, (b.shops.get(r.shop) || 0) + 1);
   }
 
@@ -128,7 +130,7 @@ async function load(db: SupabaseClient, country: string): Promise<PlacementHisto
     .eq("country", country)
     .neq("placement", "");
   const total = count || 0;
-  const rows: { name: string; placement: string; shop: string }[] = [];
+  const rows: { name: string; placement: string; shop: string; subcategory?: string }[] = [];
   const offsets: number[] = [];
   for (let o = 0; o < total; o += PAGE) offsets.push(o);
   for (let i = 0; i < offsets.length; i += PARALLEL) {
@@ -136,7 +138,7 @@ async function load(db: SupabaseClient, country: string): Promise<PlacementHisto
       offsets.slice(i, i + PARALLEL).map(async (o) => {
         const { data, error } = await db
           .from("master_products_v2")
-          .select("name, placement, shop")
+          .select("name, placement, shop, subcategory")
           .eq("country", country)
           .neq("placement", "")
           .order("id")

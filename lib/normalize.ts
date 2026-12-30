@@ -66,6 +66,18 @@ export const normalizeNameKey = (value: string): string =>
     .replace(/[̀-ͯ]/g, "")
     .replace(/\s+/g, " ");
 
+// Množstvo ako číslo: „1 000" → 1000, „3 x 20" / „2× 90" / „10x 28" → 60 / 180 /
+// 280 (multipack), rozsah „120-200" → 120. Predtým parseFloat zobral len prvé
+// číslo („3 x 20 g" = 3 g) a cena za kg vyšla 20× vyššia (appka ju ukazuje
+// a AI Katka podľa nej triedi).
+export function parseAmountNumber(amount: unknown): number {
+  let s = (amount === null || amount === undefined ? "" : String(amount)).trim();
+  s = s.replace(/(\d)\s+(?=\d{3}(?!\d))/g, "$1"); // tisícky s medzerou
+  const multi = s.match(/^(\d+)\s*[x×*]\s*(\d+(?:[.,]\d+)?)/i);
+  if (multi) return Number(multi[1]) * parseFloat(multi[2].replace(",", "."));
+  return parseFloat(s.replace(",", "."));
+}
+
 // Unit price per kg/l (g/ml × 1000) formatted with a comma. Returns "" when the
 // price or amount is missing or not a plain number.
 export function calculateUnitPrice(
@@ -78,7 +90,7 @@ export function calculateUnitPrice(
   const unitText = (unit === null || unit === undefined ? "" : String(unit)).trim();
   if (!priceText || !amountText) return "";
   const priceNum = parseFloat(priceText.replace(",", "."));
-  const amountNum = parseFloat(amountText.replace(",", "."));
+  const amountNum = parseAmountNumber(amountText);
   if (isNaN(priceNum) || isNaN(amountNum) || amountNum === 0) return "";
   let multiplier = 1;
   if (unitText === "g" || unitText === "ml") multiplier = 1000;
