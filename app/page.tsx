@@ -3439,7 +3439,7 @@ export default function Home() {
                           : aiUnplacedRows.has(idx)
                           ? "border-amber-500 border-dashed bg-amber-50 shadow-md ring-2 ring-amber-300"
                           : aiEditingIdx === idx
-                          ? "border-orange-400 bg-orange-50 shadow-md ring-2 ring-orange-200"
+                          ? "border-sky-500 bg-[var(--surface)] shadow-md ring-2 ring-sky-200"
                           : "border-black/20 bg-[var(--surface)] shadow-sm"
                       }`}
                       onFocus={() => setAiEditingIdx(idx)}

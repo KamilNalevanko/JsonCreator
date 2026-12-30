@@ -515,6 +515,14 @@ function normalizeExtractedAmountUnitNote(
     else if (unit === "ml" && n > 0 && n < 1) unit = "l";
   }
 
+  // „cena za 1 kg" bez gramáže (Kaufland mäso, pultový predaj) → 1 kg, inak
+  // editor hlási „chýba množstvo" a zákazník to dopisuje ručne.
+  if (!amount || amount === "0") {
+    const per = note.match(/(?:cena\s+)?za\s*1\s*(kg|l)\b/i);
+    if (per) { amount = "1"; unit = per[1].toLowerCase(); }
+    else if (unit === "kg" || unit === "l") amount = "1";
+  }
+
   const allowedUnits = ["g", "kg", "ml", "l", "ks", "zväzok", ""];
   if (!allowedUnits.includes(unit)) {
     note = appendNote(note, `${amount} ${unit}`.trim());
@@ -523,6 +531,9 @@ function normalizeExtractedAmountUnitNote(
 
   return { amount, unit, note: cleanSupplementalNote(note) };
 }
+
+const skCount = (n: number, one: string, few: string, many: string) =>
+  `${n} ${n === 1 ? one : n >= 2 && n <= 4 ? few : many}`;
 
 // Priebežný rad: vždy najviac `limit` úloh naraz, ďalšia začne hneď, ako
 // ktorákoľvek skončí. Predtým sa čakalo na NAJPOMALŠIU zo skupiny po 4 →
@@ -1321,6 +1332,7 @@ NOTE (short) — put here, not in name: various kinds/flavours; counter/loose/by
 
 AMOUNT/UNIT:
 - "amount" = string (never a number); the sold package amount, not the per-kg/per-l comparison.
+- Sold by weight with only "cena za 1 kg" / "1 kg" / "cena za 1 l" printed (meat, deli counter, loose produce) → amount "1", unit "kg" (or "l"). Never leave amount empty then.
 - "unit" ∈ {g, kg, ml, l, ks, zväzok, ""}; use "zväzok" for bunches. For multipacks, amount = one package, details in note.
 
 PRICES:
@@ -1978,7 +1990,7 @@ CRITICAL: never invent products and never output a variant that is not printed (
           const totalAfter = low.got + fresh.length;
           if (totalAfter < low.expected * 0.6) {
             coverageWarnings.push(
-              `Strana ${low.pageNum}: aj po re-analýze len ${totalAfter} z ~${low.expected} ponúk — skontroluj ručne.`,
+              `Strana ${low.pageNum}: AI načítala ${skCount(totalAfter, "produkt", "produkty", "produktov")}, ale na strane je ~${skCount(low.expected, "cena", "ceny", "cien")} (skúšala 2×). Zvyšok sú zvyčajne nepotraviny — pozri stranu, či nechýba potravina.`,
             );
           }
         } else if (low.got === 0) {
@@ -1990,7 +2002,7 @@ CRITICAL: never invent products and never output a variant that is not printed (
           );
         } else {
           coverageWarnings.push(
-            `Strana ${low.pageNum}: extrahovaných ${low.got} z ~${low.expected} ponúk — skontroluj ručne.`,
+            `Strana ${low.pageNum}: AI načítala ${skCount(low.got, "produkt", "produkty", "produktov")}, ale na strane je ~${skCount(low.expected, "cena", "ceny", "cien")}. Zvyšok sú zvyčajne nepotraviny — pozri stranu, či nechýba potravina.`,
           );
         }
       }
@@ -2003,7 +2015,7 @@ CRITICAL: never invent products and never output a variant that is not printed (
       }
       for (const low of lowPages.slice(retryLimit)) {
         coverageWarnings.push(
-          `Strana ${low.pageNum}: extrahovaných ${low.got} z ~${low.expected} ponúk — skontroluj ručne.`,
+          `Strana ${low.pageNum}: AI načítala ${skCount(low.got, "produkt", "produkty", "produktov")}, ale na strane je ~${skCount(low.expected, "cena", "ceny", "cien")}. Zvyšok sú zvyčajne nepotraviny — pozri stranu, či nechýba potravina.`,
         );
       }
     }
