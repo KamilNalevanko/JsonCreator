@@ -17,13 +17,18 @@ type Run = {
   amount: number;
   name: number;
   placement: number;
+  del_dup: number;
+  del_noplacement: number;
+  del_ai: number;
 };
 
 // Presnosť = koľko produktov z návrhu AI zákazník NEmusel meniť ani mazať
 // a koľko nemusel pridávať. 100 % = leták išiel bez jedinej opravy.
 const accuracy = (r: Run) => {
   const base = Math.max(1, r.n_ai + r.n_added);
-  return Math.max(0, 1 - (r.n_edited + r.n_deleted + r.n_added) / base);
+  // zmazanie duplicity alebo produktu bez zaradenia v hierarchii nie je chyba AI
+  const del = typeof r.del_ai === "number" ? r.del_ai : r.n_deleted;
+  return Math.max(0, 1 - (r.n_edited + del + r.n_added) / base);
 };
 const pct = (x: number) => `${(x * 100).toFixed(1).replace(".", ",")} %`;
 // Farby ako stránka Prehľad appky (tmavá zelená).
@@ -66,7 +71,7 @@ export default function KvalitaPage() {
 
   const total = useMemo(() => {
     const ai = runs.reduce((s, r) => s + r.n_ai + r.n_added, 0);
-    const fixes = runs.reduce((s, r) => s + r.n_edited + r.n_deleted + r.n_added, 0);
+    const fixes = runs.reduce((s, r) => s + r.n_edited + (typeof r.del_ai === "number" ? r.del_ai : r.n_deleted) + r.n_added, 0);
     return { letaky: runs.length, ai, fixes };
   }, [runs]);
 
@@ -136,7 +141,7 @@ export default function KvalitaPage() {
                 <table style={{ width: "100%", marginTop: 16, borderCollapse: "collapse", fontSize: 16 }}>
                   <thead>
                     <tr style={{ textAlign: "left", color: MUTED, borderBottom: `1px solid ${BORDER}` }}>
-                      {["Nahraté", "Leták od", "AI", "Opravené", "Zmazané", "Pridané", "cena / gramáž / názov / zaradenie", "Presnosť"].map((h) => (
+                      {["Nahraté", "Leták od", "AI", "Opravené", "Zmazané (chyba AI / duplicita / bez zaradenia)", "Pridané", "cena / gramáž / názov / zaradenie", "Presnosť"].map((h) => (
                         <th key={h} style={{ padding: "8px 6px", fontWeight: 600 }}>{h}</th>
                       ))}
                     </tr>
@@ -148,7 +153,7 @@ export default function KvalitaPage() {
                         <td style={{ padding: "8px 6px" }}>{r.date_from}</td>
                         <td style={{ padding: "8px 6px" }}>{r.n_ai}</td>
                         <td style={{ padding: "8px 6px" }}>{r.n_edited}</td>
-                        <td style={{ padding: "8px 6px" }}>{r.n_deleted}</td>
+                        <td style={{ padding: "8px 6px" }}>{r.del_dup || r.del_noplacement ? `${r.del_ai} / ${r.del_dup} / ${r.del_noplacement}` : r.n_deleted}</td>
                         <td style={{ padding: "8px 6px" }}>{r.n_added}</td>
                         <td style={{ padding: "8px 6px" }}>{r.price} / {r.amount} / {r.name} / {r.placement}</td>
                         <td style={{ padding: "8px 6px", color: color(accuracy(r)), fontWeight: 700 }}>{pct(accuracy(r))}</td>

@@ -14,8 +14,14 @@ export async function GET() {
     .limit(500);
   if (error) return NextResponse.json({ ok: false, error: error.message }, { status: 500 });
   const runs = (data || []).map((r) => {
-    const ch = (r.changes as { field: string }[]) || [];
+    const ch = (r.changes as { field: string; final?: string }[]) || [];
     const by = (f: string) => ch.filter((c) => c.field === f).length;
+    // Od 1.1.2027 sa zapisuje aj dôvod zmazania: duplicita / bez zaradenia
+    // nie je chyba AI (zaradenie chýba v hierarchii). Staršie letáky: všetko.
+    const del = ch.filter((c) => c.field === "_deleted");
+    const delDup = del.filter((c) => c.final === "dup").length;
+    const delNoPl = del.filter((c) => c.final === "nozar").length;
+    const hasDetail = del.length > 0;
     return {
       id: r.id,
       created_at: r.created_at,
@@ -31,6 +37,10 @@ export async function GET() {
       amount: by("amount"),
       name: by("name"),
       placement: by("placement"),
+      del_dup: hasDetail ? delDup : 0,
+      del_noplacement: hasDetail ? delNoPl : 0,
+      // zmazania, ktoré sú naozaj chybou AI
+      del_ai: hasDetail ? Math.max(0, r.n_deleted - delDup - delNoPl) : r.n_deleted,
     };
   });
   return NextResponse.json({ ok: true, runs });

@@ -14,7 +14,19 @@ export type Learned = {
   prompt: string;
   renames: Map<string, string>;
   runs: number;
+  /** Názvy (normalizované), ktoré zákazník zmazal v ≥2 rôznych letákoch tohto
+   *  obchodu — nie ako duplicitu ani pre chýbajúce zaradenie. */
+  deleted?: Map<string, number>;
 };
+
+/** Normalizovaný názov na porovnanie (bez diakritiky, malé písmená). */
+export const nameKey = (s: string) =>
+  String(s || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9%]+/g, " ")
+    .trim();
 
 const MAX_RUNS = Number(process.env.LEARN_MAX_RUNS || 30);
 const MAX_PROMPT_LINES = Number(process.env.LEARN_PROMPT_LINES || 20);
@@ -38,12 +50,28 @@ export async function loadLearned(db: SupabaseClient, country: string, shop: str
   // počíta sa podľa RÔZNYCH letákov (dátum od), nie podľa nahratí — ten istý
   // leták nahratý 2× nie je dôkaz
   const renameRuns = new Map<string, Map<string, Set<string>>>();
+  const deletedRuns = new Map<string, Set<string>>();
   const lines: string[] = [];
   const seen = new Set<string>();
   for (const run of data as { id: number; date_from: string | null; changes: Change[] }[]) {
     const flyerId = String(run.date_from || run.id);
     for (const c of run.changes || []) {
       if (!c || !c.field) continue;
+      // Zmazaný produkt (zapisuje sa od 1.1.2027). final = dôvod, ktorý
+      // editor rozpoznal: „dup" (duplicita), „nozar" (bez zaradenia) → to
+      // nie je chyba AI a neučí sa z toho.
+      if (c.field === "_deleted") {
+        if (!c.final) {
+          const k = nameKey(c.name);
+          if (k) {
+            const s = deletedRuns.get(k) || new Set<string>();
+            s.add(flyerId);
+            deletedRuns.set(k, s);
+          }
+        }
+        continue;
+      }
+      if (c.field.startsWith("_")) continue;
       const ai = String(c.ai || "").trim();
       const fin = String(c.final || "").trim();
       if (!ai || !fin || ai === fin) continue;
@@ -78,5 +106,38 @@ export async function loadLearned(db: SupabaseClient, country: string, shop: str
   const prompt = lines.length
     ? `\n\nLEARNED FROM PAST CORRECTIONS (this shop): the human editor corrected these values in earlier flyers of THIS shop. Learn the PATTERN (which printed price this shop's editor wants — card/app/coupon price, price when buying N pieces, multipack total amount, per-100 g, etc.). Never copy these values; always read the current page:\n${lines.join("\n")}`
     : "";
-  return { prompt, renames, runs: data.length };
+  const deleted = new Map<string, number>();
+  for (const [k, s] of deletedRuns) if (s.size >= MIN_RENAME_RUNS) deleted.set(k, s.size);
+  return { prompt, renames, runs: data.length, deleted };
+}
+
+/** Zaradenia, ktoré zákazník ručne opravil (celá krajina, najnovšia oprava
+ *  vyhráva). Kľúč = normalizovaný finálny názov produktu. */
+export async function loadPlacementFixes(
+  db: SupabaseClient,
+  country: string,
+): Promise<Map<string, { placementKey: string; subcategoryKey: string; shop: string }>> {
+  const out = new Map<string, { placementKey: string; subcategoryKey: string; shop: string }>();
+  if (!country || process.env.LEARN === "off") return out;
+  const { data, error } = await db
+    .from("ai_flyer_runs")
+    .select("shop, changes, created_at")
+    .eq("country", country)
+    .order("created_at", { ascending: true })
+    .limit(300);
+  if (error || !data) return out;
+  for (const run of data as { shop: string; changes: Change[] }[]) {
+    for (const c of run.changes || []) {
+      if (c?.field !== "placement") continue;
+      const fin = String(c.final || "");
+      const slash = fin.indexOf("/");
+      if (slash < 0) continue;
+      const sub = fin.slice(0, slash);
+      const pk = fin.slice(slash + 1);
+      const k = nameKey(c.name);
+      if (!k || !pk) continue;
+      out.set(k, { placementKey: pk, subcategoryKey: sub, shop: run.shop });
+    }
+  }
+  return out;
 }

@@ -12,7 +12,7 @@ export async function POST(req: Request) {
     const b = await req.json();
     const int = (v: unknown) => (Number.isFinite(Number(v)) ? Math.max(0, Math.round(Number(v))) : 0);
     const changes = Array.isArray(b.changes)
-      ? b.changes.slice(0, 500).map((c: Record<string, unknown>) => ({
+      ? b.changes.slice(0, 900).map((c: Record<string, unknown>) => ({
           name: String(c.name || "").slice(0, 200),
           field: String(c.field || "").slice(0, 20),
           ai: String(c.ai || "").slice(0, 200),

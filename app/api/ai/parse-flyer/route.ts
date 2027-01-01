@@ -27,7 +27,7 @@ import {
 } from "../../../../lib/normalize";
 import hierarchyData from "../../../../assets/hierarchia.json";
 import { placementId, splitPlacementId } from "../../../../lib/placementId";
-import { loadLearned, type Learned } from "./learned";
+import { loadLearned, loadPlacementFixes, nameKey, type Learned } from "./learned";
 import skLabels from "../../../../assets/langs/sk.json";
 import czLabels from "../../../../assets/langs/cs.json";
 import plLabels from "../../../../assets/langs/pl.json";
@@ -1185,6 +1185,8 @@ export async function POST(req: Request) {
     // to correct hallucinated own-brand prefixes (e.g. a false "K-Classic" on a product
     // the DB lists without an own brand).
     const shopKnownNames: string[] = [];
+    // Zaradenia, ktoré zákazník ručne opravil (krajina).
+    let placementFixes = new Map<string, { placementKey: string; subcategoryKey: string; shop: string }>();
     // Pamäť zaradení krajiny (kam sa rovnaké produkty zaraďovali doteraz).
     let placementHistory: PlacementHistory | null = null;
     // Učenie z opráv zákazníka v tomto obchode (ai_flyer_runs).
@@ -1260,6 +1262,14 @@ export async function POST(req: Request) {
           }
         }
 
+        if (queryCountry) {
+          try {
+            placementFixes = await loadPlacementFixes(supabaseDb, queryCountry);
+            if (placementFixes.size) console.log(`[learn] ${placementFixes.size} zaradení opravených zákazníkom (krajina)`);
+          } catch (e) {
+            console.error("[learn] Opravy zaradení sa nenačítali:", e);
+          }
+        }
         if (queryCountry && queryShop) {
           try {
             learned = await loadLearned(supabaseDb, queryCountry, queryShop);
@@ -2406,6 +2416,9 @@ CRITICAL: never invent products and never output a variant that is not printed (
         aiPlacementKey: "",
         // Kontrola ceny podľa databázy (vyplní sa nižšie).
         priceCheck: "",
+        // Možná duplicita (ten istý produkt na inej strane) — editor ju len
+        // ukáže, nič sa nemaže samo.
+        dupOf: "",
       };
     }).filter((it) => {
       // „5+5 po groszu": AI vymyslí cenu 0,01 — skutočná cena v letáku nie je.
@@ -3079,6 +3092,73 @@ Return JSON: {"checks":[{"j":0,"found":true,"price_sale":"299,90","amount":"1","
         }
       }
     }
+    // ─── Zaradenia, ktoré zákazník ručne opravil ───
+    // Jeho voľba má prednosť pred históriou aj AI (rovnaký názov v krajine).
+    if (placementFixes.size) {
+      let applied = 0;
+      for (const it of items) {
+        const f = placementFixes.get(nameKey(it.name || ""));
+        if (!f) continue;
+        const id = placementId(f.placementKey, f.subcategoryKey);
+        const parent = placementLookup[id] || placementLookup[f.placementKey];
+        if (!parent || parent.subcategoryKey !== f.subcategoryKey) continue;
+        if (it.placementKey === id && it.subcategoryKey === parent.subcategoryKey) continue;
+        it.placementKey = id;
+        it.categoryKey = parent.categoryKey;
+        it.subcategoryKey = parent.subcategoryKey;
+        applied++;
+      }
+      if (applied) console.log(`[learn] ${applied} zaradení podľa zákazníkových opráv`);
+    }
+
+    // ─── Produkty, ktoré zákazník opakovane maže ───
+    // Zmazané aspoň v 2 rôznych letákoch tohto obchodu (nie ako duplicita ani
+    // pre chýbajúce zaradenie) a v databáze obchodu nikdy uložené → vynechá sa.
+    // Zákazník vidí v hlásení, čo sa vynechalo.
+    if (learned.deleted?.size) {
+      const known = new Set(shopKnownNames.map(nameKey));
+      const skipped: string[] = [];
+      for (let i = items.length - 1; i >= 0; i--) {
+        const k = nameKey(items[i].name || "");
+        if (k && learned.deleted.has(k) && !known.has(k)) {
+          skipped.push(items[i].name);
+          items.splice(i, 1);
+        }
+      }
+      if (skipped.length) {
+        console.log(`[learn] vynechané (zákazník ich zmazal v ≥2 letákoch): ${skipped.join(", ")}`);
+        coverageWarnings.push(`Vynechané podľa tvojich predošlých mazaní (${skipped.length}): ${skipped.slice(0, 8).join(", ")}${skipped.length > 8 ? "…" : ""}`);
+      }
+    }
+
+    // ─── Možné duplicity (ten istý produkt na inej strane) ───
+    // Rovnaká cena aj gramáž a názov jedného je obsiahnutý v druhom
+    // („Smetana ke šlehání" ⊂ „Smetana ke šlehání 31%"). Len označenie.
+    {
+      const tk = (n: string) => new Set(nameKey(n).split(" ").filter((w) => w.length > 1));
+      const am = (it: { amount?: string; unit?: string }) => `${String(it.amount || "").replace(",", ".").replace(/\s+/g, "")}${String(it.unit || "").toLowerCase()}`;
+      let marked = 0;
+      for (let i = 0; i < items.length; i++) {
+        const a = items[i];
+        if (a.dupOf) continue;
+        const ta = tk(a.name || "");
+        if (ta.size < 1) continue;
+        for (let j = 0; j < i; j++) {
+          const b = items[j];
+          if (a.page === b.page || normalizePrice(a.price_sale) !== normalizePrice(b.price_sale) || am(a) !== am(b)) continue;
+          const tb = tk(b.name || "");
+          const [small, big] = ta.size <= tb.size ? [ta, tb] : [tb, ta];
+          const inter = [...small].filter((w) => big.has(w)).length;
+          if (small.size >= 1 && inter === small.size && (small.size >= 2 || big.size <= 2)) {
+            a.dupOf = `Možná duplicita: rovnaký produkt aj na str. ${b.page} („${b.name}", ${b.price_sale})`;
+            marked++;
+            break;
+          }
+        }
+      }
+      if (marked) console.log(`[dupes] ${marked} možných duplicít označených`);
+    }
+
     const pricedItems = sortByReadingOrder(items.filter(hasPrice), (pageNum) => {
       try {
         const pg = doc.loadPage(pageNum - 1);

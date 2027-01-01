@@ -106,6 +106,8 @@ type AiExtractItem = {
   checkSuggestSub?: string;
   /** Kontrola ceny podľa databázy („⚠ …" = skontroluj, „✓ Opravené…" = info). */
   priceCheck?: string;
+  /** Možná duplicita (ten istý produkt na inej strane) — len upozornenie. */
+  dupOf?: string;
   /** Záznam opráv: id a pôvodný návrh AI (porovná sa s tým, čo sa nahralo). */
   aiId?: string;
   aiOrig?: AiOrig;
@@ -122,10 +124,19 @@ type AiOrig = {
 
 // Označí produkty z AI (id + pôvodné hodnoty) — pri nahratí sa z toho spočíta,
 // čo zákazník opravil, zmazal a pridal (učenie / presnosť podľa obchodu).
-const stampAiItems = (items: AiExtractItem[], runRef: { current: Set<string> }): AiExtractItem[] =>
+type AiRunOrig = AiOrig & { page: number | null };
+const stampAiItems = (items: AiExtractItem[], runRef: { current: Map<string, AiRunOrig> }): AiExtractItem[] =>
   items.map((it) => {
     const aiId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    runRef.current.add(aiId);
+    runRef.current.set(aiId, {
+      name: it.name,
+      price_sale: it.price_sale || "",
+      amount: it.amount || "",
+      unit: it.unit || "",
+      placementKey: it.placementKey || "",
+      subcategoryKey: it.subcategoryKey || "",
+      page: it.page ?? null,
+    });
     return {
       ...it,
       aiId,
@@ -210,6 +221,7 @@ const normalizeAiExtractItem = (item: unknown): AiExtractItem => {
     historyTotal: typeof src.historyTotal === "number" ? src.historyTotal : 0,
     aiPlacementKey: toText(src.aiPlacementKey),
     priceCheck: toText(src.priceCheck),
+    dupOf: toText(src.dupOf),
   };
 };
 
@@ -625,6 +637,7 @@ export default function Home() {
     aiInvalidDates.has(i) ||
     Boolean(it.checkIssue) ||
     Boolean(it.priceCheck) ||
+    Boolean(it.dupOf) ||
     Boolean(
       it.historyPlacementKey &&
         it.historyPlacementKey !== it.placementKey &&
@@ -669,7 +682,7 @@ export default function Home() {
   >(null);
   const [aiElapsedSec, setAiElapsedSec] = useState(0);
   // id všetkých produktov, ktoré navrhla AI v tejto analýze (záznam opráv)
-  const aiRunIdsRef = useRef<Set<string>>(new Set());
+  const aiRunIdsRef = useRef<Map<string, AiRunOrig>>(new Map());
   const [shop, setShop] = useState("billa");
   const [categoryKey, setCategoryKey] = useState(
     hierarchy[0]?.["Kategória"] ?? ""
@@ -1239,7 +1252,7 @@ export default function Home() {
       const meta =
         payload?.meta && typeof payload.meta === "object" ? payload.meta : {};
       const items = Array.isArray(payload?.items) ? payload.items : [];
-      aiRunIdsRef.current = new Set();
+      aiRunIdsRef.current = new Map();
       const normalizedItems = stampAiItems(items.map(normalizeAiExtractItem), aiRunIdsRef);
       setAiExtractMeta(meta);
       setAiExtracted(normalizedItems);
@@ -3252,6 +3265,25 @@ export default function Home() {
                   onChange={(event) => {
                     const file = event.target.files?.[0] ?? null;
                     setAiPdfFile(file);
+                    // Obchod (a krajina) z názvu súboru — len pri JEDNOZNAČNEJ zhode
+                    // („Albert Hypermarket 4.1-12.1.pdf"), inak sa nič nevyplní.
+                    if (file && !aiShop) {
+                      const words = new Set(normalizeKey(file.name.replace(/\.pdf$/i, "")).split(/[^a-z0-9]+/).filter(Boolean));
+                      const cands: { c: string; v: string; n: number }[] = [];
+                      for (const [c, list] of Object.entries(shopOptionsByFolder)) {
+                        if (aiCountry && c !== aiCountry) continue;
+                        for (const o of list) {
+                          const lw = normalizeKey(o.label).split(/[^a-z0-9]+/).filter(Boolean);
+                          if (lw.length && lw.every((w) => words.has(w))) cands.push({ c, v: o.value, n: lw.length });
+                        }
+                      }
+                      const best = Math.max(0, ...cands.map((x) => x.n));
+                      const top = cands.filter((x) => x.n === best);
+                      if (top.length === 1) {
+                        if (!aiCountry) setAiCountry(top[0].c);
+                        setAiShop(top[0].v);
+                      }
+                    }
                     setAiExtracted([]);
                     setAiExtractMeta({});
                     setAiDebugText("");
@@ -3701,6 +3733,14 @@ export default function Home() {
                           <button title="Cena je správna (len sa líši od starších akcií) – upozornenie sa skryje." tabIndex={-1} onClick={() => setAiExtracted(prev => prev.map((it, i) => i === idx ? { ...it, priceCheck: undefined } : it))} className="ml-auto shrink-0 rounded bg-white px-1.5 py-0.5 text-xs font-semibold hover:bg-black/5">Cena je OK</button>
                         </div>
                       ) : null}
+                      {/* Možná duplicita (ten istý produkt na inej strane) */}
+                      {item.dupOf ? (
+                        <div className="flex items-center gap-2 rounded-md bg-orange-50 px-2 py-1 text-sm font-semibold text-orange-800">
+                          <span>👯 {item.dupOf}</span>
+                          <button title="Zmaže tento riadok (duplicita)." tabIndex={-1} onClick={() => setAiExtracted(prev => prev.filter((_, i) => i !== idx))} className="ml-auto shrink-0 rounded bg-white px-1.5 py-0.5 text-xs font-semibold hover:bg-black/5">Zmazať</button>
+                          <button title="Nie je to duplicita – upozornenie sa skryje." tabIndex={-1} onClick={() => setAiExtracted(prev => prev.map((it, i) => i === idx ? { ...it, dupOf: undefined } : it))} className="shrink-0 rounded bg-white px-1.5 py-0.5 text-xs font-semibold hover:bg-black/5">Nie je</button>
+                        </div>
+                      ) : null}
                       {/* Pamäť zaradení: oprava alebo návrh z histórie */}
                       {(() => {
                         const hkId = item.historyPlacementKey || "";
@@ -4125,7 +4165,28 @@ export default function Home() {
                                 if (diff.length) edited++;
                                 for (const [field, ai, fin] of diff) changes.push({ name: it.name, field, ai, final: fin });
                               }
-                              const deleted = [...aiRunIdsRef.current].filter((id) => !savedIds.has(id)).length;
+                              // Zmazané a pridané produkty (učenie: čo obchod nechce / čo AI
+                              // prehliadla). Dôvod zmazania, ktorý vieme rozpoznať:
+                              // „dup" = rovnaký produkt ostal uložený, „nozar" = bez zaradenia.
+                              const tkz = (n: string) => new Set(normalizeKey(n || "").split(/[^a-z0-9]+/).filter((w) => w.length > 2));
+                              const savedList = aiExtracted.filter((x) => x.name?.trim());
+                              const deletedEntries = [...aiRunIdsRef.current.entries()].filter(([id]) => !savedIds.has(id));
+                              for (const [, o] of deletedEntries.slice(0, 300)) {
+                                const to = tkz(o.name);
+                                const isDup = savedList.some((x) => {
+                                  if (np(x.price_sale) !== np(o.price_sale)) return false;
+                                  const tx = tkz(x.name);
+                                  const inter = [...to].filter((w) => tx.has(w)).length;
+                                  return inter / Math.max(1, Math.min(to.size, tx.size)) >= 0.6;
+                                });
+                                const noPlacement = !o.placementKey;
+                                changes.push({ name: o.name, field: "_deleted", ai: `${o.price_sale}|${o.amount} ${o.unit}|s${o.page ?? ""}|${o.subcategoryKey}/${o.placementKey}`, final: isDup ? "dup" : noPlacement ? "nozar" : "" });
+                              }
+                              for (const it of aiExtracted) {
+                                if (!it.name?.trim() || (it.aiId && it.aiOrig)) continue;
+                                changes.push({ name: it.name, field: "_added", ai: "", final: `${it.price_sale || ""}|${it.amount || ""} ${it.unit || ""}|s${it.page ?? ""}` });
+                              }
+                              const deleted = deletedEntries.length;
                               void fetch("/api/ai/log-run", {
                                 method: "POST",
                                 headers: { "Content-Type": "application/json" },
@@ -4138,7 +4199,7 @@ export default function Home() {
                                   n_added: added,
                                   n_deleted: deleted,
                                   n_edited: edited,
-                                  changes: changes.slice(0, 500),
+                                  changes: changes.slice(0, 900),
                                 }),
                               }).catch(() => {});
                             } catch {
