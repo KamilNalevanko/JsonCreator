@@ -225,7 +225,18 @@ async function publishScheduledFlyer(country: string, shop: string, flyerId: str
 }
 
 // deno-lint-ignore no-explicit-any
-Deno.serve(async () => {
+// Kto smie funkciu spustiť: cron (hlavička x-cap-cron = tajomstvo CRON_SECRET)
+// alebo editor (tá istá hlavička, CRON_SECRET v .env.local). Verejný kľúč z appky nestačí — inak by ju
+// mohol ktokoľvek spúšťať dookola. Bez nastaveného CRON_SECRET sa nekontroluje.
+function authorized(req: Request): boolean {
+  const secret = Deno.env.get("CRON_SECRET");
+  if (!secret) return true;
+  if (req.headers.get("x-cap-cron") === secret) return true;
+  return req.headers.get("Authorization") === `Bearer ${SERVICE_ROLE}`;
+}
+
+Deno.serve(async (req) => {
+  if (!authorized(req)) return new Response("unauthorized", { status: 401 });
   try {
     const nowIso = new Date().toISOString();
     const { data: due, error } = await sb

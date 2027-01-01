@@ -258,7 +258,11 @@ export async function POST(req: Request) {
     if (dbUpdated) {
       const fnUrl = process.env.WATCHDOG_PUSH_URL ||
         "https://dkvfpvhaozcxosoiojce.functions.supabase.co/watchdog-push";
-      fetch(fnUrl, { method: "POST" }).catch(() => {});
+      fetch(fnUrl, {
+        method: "POST",
+        // funkcia púšťa len cron alebo service_role (ochrana pred zneužitím)
+        headers: { "x-cap-cron": process.env.CRON_SECRET || "" },
+      }).catch(() => {});
     }
 
     return NextResponse.json({
