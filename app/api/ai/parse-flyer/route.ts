@@ -1398,7 +1398,7 @@ PRICES:
 - Many flyers (especially Czech ones, prices in Kč) print the decimal part as SMALL RAISED digits after a big number (e.g. big "129" with a small "90" = 129,90). Read such a pair as ONE price with a decimal comma — never as two prices, never as "12990", and never guess missing decimals. In the TEXT LAYER such prices appear GLUED: "13990" means 139,90 and "5990" means 59,90 (the last two digits are the decimals).
 - The same applies to EURO flyers (Slovakia): a big "1" with small raised "49" = 1,49 — NEVER 149 or 149,00. Grocery prices in € are almost always below 30; a result like 149,00 / 249,00 for a chocolate or snack means you glued the raised cents — fix it.
 - NEVER use as "price_sale" the small reference prices printed at the END of the product description or next to a "▼" mark: "Nejnižší cena za posledních 30 dní", "najnižšia cena za posledných 30 dní", "Najniższa cena z 30 dni", "naposledy", "předchozí / původní cena", "poprzednia cena", "cena przed obniżką", "BEZ APLIKACE" / "bez karty" price (when an app/card price is the big one). Penny and Albert print such a number as the last line under the description (e.g. "• vybrané druhy • ▼ 149,90 Kč" or "1 l 339,80 Kč < 179,90 Kč" — the number after "<" or "▼" is the 30-day reference price, NEVER the sale price) — it is NOT the offer price. "price_sale" is the BIG number in the highlighted price tag of the tile.
-- DEAL PRICE: when the flyer PRINTS the price per piece under a multi-buy / quantity deal ("cena za 1 opak. przy zakupie 3 opak. – 2,66 zł", "cena za 1 ks pri kúpe 2 ks 0,69 €", "při koupi 2 ks 1 ks za 39,90", "cena za kus pri kúpe 2 kusov"), copy that printed number into "deal_price" (e.g. "2,66"). If no such per-piece price is printed, "deal_price" is "". Never calculate it yourself.
+- DEAL PRICE: when the flyer PRINTS the price per piece under a multi-buy / quantity deal ("cena za 1 opak. przy zakupie 3 opak. – 2,66 zł", "cena za 1 ks pri kúpe 2 ks 0,69 €", "při koupi 2 ks 1 ks za 39,90", "cena za kus pri kúpe 2 kusov", Lidl "1,74 od 2 kusov -50% S Lidl Plus 3,49" → deal_price "1,74", price_sale "3,49"), copy that printed number into "deal_price" (e.g. "2,66"). If no such per-piece price is printed, "deal_price" is "". Never calculate it yourself.
 - MULTI-BUY ("2+1 zdarma", "1+1 zadarmo", "2+1 GRATIS", "3 za 2", "kup 2 zapłać za 1", "druhý za polovicu", "drugi produkt -50%", "2. kus -50 %"): if the big printed price is the normal price of ONE piece (the flyer does NOT print an already recalculated per-piece price), put that printed single price into "price_sale" and set "multibuy": "N+M" (N paid + M free, e.g. "2+1", "1+1", "6+2"; "3 za 2" = "2+1").
 - SECOND-PIECE deals ("-80% NA CO DRUGI PRODUKT", "cena za co drugą szt.", "druhý kus za 1,39", "2. ks -50 %"): put the REGULAR single price ("cena regularna /szt.", "bežná cena") into "price_sale" and set "multibuy": "2nd:<price of the second piece>" (e.g. regular 6,99 and "1,39 cena za co drugą szt." → price_sale "6,99", multibuy "2nd:1,39"). If only the percentage is printed, use "2nd:-50%". If the flyer already prints the effective per-piece price under the deal (e.g. "cena za 1 ks pri kúpe 2 ks", "1,55 € za 1 ks pri kúpe 2"), use that price and leave "multibuy" "". Otherwise "multibuy" is "".
 - "X zł/szt. przy zakupie 2 szt." / "przy zakupie 3 szt." / "przy zakupie 4-paka" / "pri kúpe 2 ks" next to the BIG price = that big price IS ALREADY the per-piece price when buying that many (Auchan, Stokrotka, Carrefour). price_sale = that big price, "multibuy" "", put "przy zakupie 2 szt." into note. This is NOT a second-piece deal and NOT N+M. The smaller "Przy zakupie 1 szt.: 13,99 zł" is the single-piece price — never use it.
@@ -1438,7 +1438,7 @@ Avoid these category mix-ups — judge by what the product physically IS, not by
 
 PLACEMENT LIST:
 ${PLACEMENTS_PROMPT}
-Use ONLY the key before ":". Dates may be null. "page" must match the page marker.${knownProductsPrompt}${learned.prompt}`;
+Use ONLY the key before ":". Dates may be null. "page" must be the N from the "=== PAGE N" marker of the page where the product is printed — NEVER the page number printed on the flyer itself (printed numbers often differ).${knownProductsPrompt}${learned.prompt}`;
 
     // Static instruction block — identical for every batch of this flyer. Kept in
     // a separate `system` message so OpenAI's automatic prompt caching reuses it
@@ -1703,6 +1703,43 @@ Use ONLY the key before ":". Dates may be null. "page" must match the page marke
         `[coverage] Zlyhané dávky — strany ${[...failedBatchPages].sort((a, b) => a - b).join(", ")} sa skúsia znova po jednej`,
       );
     }
+
+    // Strana musí byť jedna zo strán dávky. Model občas napíše číslo strany
+    // VYTLAČENÉ na letáku (zákazník 1.1.: Albert/Tesco – analyzoval stranu 30
+    // a produkty prišli ako „strana 33"; strana 22 prázdna, jej produkty
+    // pri 24). Oprava: 1) jediná strana v dávke → tá, 2) rovnaký posun pre
+    // všetky zlé čísla v dávke (vytlačené číslovanie) → posun, 3) inak
+    // najbližšia strana dávky; page-fix nižšie to ešte overí textom.
+    batchResults.forEach((parsed, bi) => {
+      if (!parsed || !Array.isArray(parsed.products)) return;
+      const nums = batches[bi].map((pg) => pg.pageNum);
+      const inBatch = new Set(nums);
+      const bad = parsed.products.filter((p) => p.page == null || !inBatch.has(Number(p.page)));
+      if (!bad.length) return;
+      let shift: number | null = null;
+      if (nums.length > 1) {
+        const shifts = new Map<number, number>();
+        for (const p of bad) {
+          if (p.page == null) continue;
+          for (const n of nums) {
+            const d = Number(p.page) - n;
+            shifts.set(d, (shifts.get(d) || 0) + 1);
+          }
+        }
+        const full = [...shifts.entries()].filter(([, c]) => c === bad.filter((p) => p.page != null).length);
+        if (full.length === 1) shift = full[0][0];
+      }
+      for (const p of bad) {
+        const was = p.page;
+        if (nums.length === 1) p.page = nums[0];
+        else if (shift != null && p.page != null) p.page = Number(p.page) - shift;
+        else {
+          const w = Number(p.page) || nums[0];
+          p.page = nums.reduce((a, b) => (Math.abs(b - w) < Math.abs(a - w) ? b : a), nums[0]);
+        }
+        console.log(`[page-clamp] "${p.name}": strana ${was} mimo dávky [${nums.join(",")}] → ${p.page}`);
+      }
+    });
 
     for (const parsed of batchResults) {
       if (!parsed) continue;

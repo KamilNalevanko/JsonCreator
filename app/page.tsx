@@ -1268,7 +1268,7 @@ export default function Home() {
       }
 
       setAiExtractStatus(
-        `${t("ai_found_items")}: ${items.length}`
+        `${t("ai_found_items")}: ${items.length}${costLabel(payload?.tokenStats?.estimatedCostUsd)}`
       );
 
       // Coverage warnings from the server: pages where fewer offers were
@@ -1294,6 +1294,12 @@ export default function Home() {
   // „Doplniť stranu": AI občas vynechá celú stranu — prečíta sa znova len
   // zadaná strana (alebo viac, „5,7") a produkty sa PRIDAJÚ k zoznamu.
   const [aiExtraPages, setAiExtraPages] = useState("");
+  // Cena volania AI (odhad z tokenov, sedí ±20 % s faktúrou OpenAI).
+  const costLabel = (usd: unknown) => {
+    const n = Number(usd);
+    if (!Number.isFinite(n) || n <= 0) return "";
+    return ` · 💳 stálo ${n < 0.01 ? "menej ako 1 cent" : `${(n * 100).toFixed(1).replace(".", ",")} centa`} (${n.toFixed(3)} USD)`;
+  };
   const handleAiExtractPages = async () => {
     setAiExtractError("");
     if (!aiPdfFile) {
@@ -1342,7 +1348,7 @@ export default function Home() {
       setAiExtractStatus(
         items.length === 0
           ? `Strana ${pagesValue}: AI nenašla žiadny produkt — pridaj ich ručne (✍️ Pridať ručne)`
-          : `Strana ${pagesValue}: nájdených ${items.length}, pridaných ${added} (zvyšok už v zozname bol)`,
+          : `Strana ${pagesValue}: nájdených ${items.length}, pridaných ${added} (zvyšok už v zozname bol)${costLabel(payload?.tokenStats?.estimatedCostUsd)}`,
       );
     } catch (err) {
       setAiExtractError(err instanceof Error ? err.message : t("ai_extract_failed"));
@@ -1400,7 +1406,9 @@ export default function Home() {
         const msg = issues.size
           ? `🔎 Kontrola zaradení: ${issues.size} podozrivých — sú označené fialovo`
           : "🔎 Kontrola zaradení: vyzerajú v poriadku";
-        return auto && prevStatus ? `${prevStatus} · ${msg}` : msg;
+        const c = Number(json.costUsd);
+        const msgC = Number.isFinite(c) && c > 0 ? `${msg} (${c < 0.01 ? "< 1 cent" : `${(c * 100).toFixed(1).replace(".", ",")} c`})` : msg;
+        return auto && prevStatus ? `${prevStatus} · ${msgC}` : msgC;
       });
     } catch (err) {
       if (!auto) setAiExtractError(err instanceof Error ? err.message : "Kontrola zaradení zlyhala.");
